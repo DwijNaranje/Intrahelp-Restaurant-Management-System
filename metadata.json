@@ -1,0 +1,6 @@
+{
+  "name": "Intrahelp Restaurant Management System",
+  "description": "Multi-tenant Restaurant Management and QR Ordering SaaS for restaurants, cafes, dhabas, and hotels.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
