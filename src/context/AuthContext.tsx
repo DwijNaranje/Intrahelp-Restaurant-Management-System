@@ -10,7 +10,6 @@ import {
   type IdentityQueryClient,
   type RoleLoginRoute,
 } from '../lib/authRouting.ts';
-import { invokeManagerUsernameLogin } from '../lib/dataService.ts';
 import { isSupabaseConfigured, requireSupabase, supabase } from '../lib/supabase.ts';
 import { CAFE_DURGA_SLUG, type Profile, type RestaurantMember, type UserRole } from '../types.ts';
 
@@ -34,9 +33,8 @@ interface AuthContextValue {
   signInForRole: (
     email: string,
     password: string,
-    expectedRole: 'super_admin' | 'owner'
+    expectedRole: UserRole
   ) => Promise<SignInResult>;
-  signInManagerWithUsername: (username: string, password: string) => Promise<SignInResult>;
   sendPasswordReset: (email: string, redirectPath?: RoleLoginRoute) => Promise<void>;
   updatePassword: (newPassword: string) => Promise<void>;
   refreshProfile: () => Promise<void>;
@@ -352,55 +350,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     async (
       email: string,
       password: string,
-      expectedRole: 'super_admin' | 'owner'
+      expectedRole: UserRole
     ): Promise<SignInResult> => performEmailSignIn(email, password, expectedRole),
     [performEmailSignIn]
-  );
-
-  const signInManagerWithUsername = useCallback(
-    async (username: string, password: string): Promise<SignInResult> => {
-      if (!isSupabaseConfigured) {
-        const envErr: IdentityError = {
-          code: 'missing_env',
-          message:
-            'Supabase environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY) are missing.',
-        };
-        setAuthError(envErr);
-        throw new Error(envErr.message);
-      }
-
-      const client = requireSupabase();
-      clearScheduledSync();
-      signingInRef.current = true;
-      const seq = ++syncSeqRef.current;
-      setAuthError(null);
-
-      try {
-        const tokens = await invokeManagerUsernameLogin({ username, password });
-        const { data, error } = await client.auth.setSession({
-          access_token: tokens.access_token,
-          refresh_token: tokens.refresh_token,
-        });
-
-        if (error || !data.session || !data.user) {
-          const errObj: IdentityError = {
-            code: 'invalid_credentials',
-            message: error?.message || 'Unable to establish manager session.',
-          };
-          setAuthError(errObj);
-          throw new Error(errObj.message);
-        }
-
-        return await finishAuthenticatedSession(client, data.session, data.user, seq, 'manager');
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Invalid manager username or password.';
-        setAuthError({ code: 'invalid_credentials', message: msg });
-        throw err instanceof Error ? err : new Error(msg);
-      } finally {
-        signingInRef.current = false;
-      }
-    },
-    [clearScheduledSync, finishAuthenticatedSession]
   );
 
   const sendPasswordReset = useCallback(
@@ -468,7 +420,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         clearAuthError,
         signIn,
         signInForRole,
-        signInManagerWithUsername,
         sendPasswordReset,
         updatePassword,
         refreshProfile,

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, AtSign, KeyRound, Lock } from 'lucide-react';
+import { ArrowLeft, KeyRound, Lock, Mail } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
-import { dashboardRouteForRole, normalizeUsername } from '../lib/authRouting.ts';
+import { dashboardRouteForRole } from '../lib/authRouting.ts';
 import { BrandMark } from '../components/BrandMark.tsx';
 import { SetupBanner } from '../components/SetupBanner.tsx';
 import { CAFE_DURGA_DISPLAY_NAME } from '../types.ts';
@@ -18,14 +18,17 @@ export const ManagerLoginPage: React.FC<ManagerLoginPageProps> = ({ onNavigate }
     schemaNeedsMigration,
     authError,
     clearAuthError,
-    signInManagerWithUsername,
+    signInForRole,
+    sendPasswordReset,
     signOut,
   } = useAuth();
 
-  const [username, setUsername] = useState<string>('');
+  const [email, setEmail] = useState<string>('');
   const [password, setPassword] = useState<string>('');
+  const [mode, setMode] = useState<'signin' | 'reset'>('signin');
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (loading || !profile) return;
@@ -39,20 +42,32 @@ export const ManagerLoginPage: React.FC<ManagerLoginPageProps> = ({ onNavigate }
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setInfoMsg(null);
     clearAuthError();
 
-    const cleanUsername = normalizeUsername(username);
-    if (!cleanUsername || !password) {
-      setErrorMsg('Please enter both your manager username and password.');
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) {
+      setErrorMsg('Please enter your registered manager email address.');
+      return;
+    }
+
+    if (mode === 'signin' && !password) {
+      setErrorMsg('Please enter both your manager email and password.');
       return;
     }
 
     setSubmitting(true);
     try {
-      const res = await signInManagerWithUsername(cleanUsername, password);
-      onNavigate(res.route);
+      if (mode === 'reset') {
+        await sendPasswordReset(cleanEmail, '/manager_login');
+        setInfoMsg('Password reset instructions have been sent to your registered manager email.');
+        setMode('signin');
+      } else {
+        const res = await signInForRole(cleanEmail, password, 'manager');
+        onNavigate(res.route);
+      }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Invalid manager username or password.');
+      setErrorMsg(err instanceof Error ? err.message : 'Invalid manager email or password.');
     } finally {
       setSubmitting(false);
     }
@@ -87,11 +102,12 @@ export const ManagerLoginPage: React.FC<ManagerLoginPageProps> = ({ onNavigate }
             <div>
               <p className="text-xs font-medium text-stone-500">{CAFE_DURGA_DISPLAY_NAME}</p>
               <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#2E1638] mt-0.5">
-                Café Durga – Manager Login
+                {mode === 'signin' ? 'Café Durga – Manager Login' : 'Reset Manager Password'}
               </h1>
               <p className="text-sm text-stone-600 mt-1">
-                Sign in with the unique manager username and password provided by the Café Durga
-                Owner.
+                {mode === 'signin'
+                  ? 'Sign in with your assigned Café Durga manager email and password.'
+                  : 'Enter your assigned manager email to receive a password reset link.'}
               </p>
             </div>
           </div>
@@ -100,7 +116,7 @@ export const ManagerLoginPage: React.FC<ManagerLoginPageProps> = ({ onNavigate }
             <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 space-y-3 text-xs text-amber-950">
               <p>
                 You are currently signed in as <strong>{profile.full_name || profile.email}</strong>{' '}
-                ({profile.role}). Sign out first if you want to test or use a Manager account.
+                ({profile.role}). Sign out first if you want to sign in with a Manager account.
               </p>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -124,50 +140,63 @@ export const ManagerLoginPage: React.FC<ManagerLoginPageProps> = ({ onNavigate }
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
               <label
-                htmlFor="manager-username"
+                htmlFor="manager-email"
                 className="block text-sm font-medium text-stone-800 mb-1.5"
               >
-                Manager Username
+                Manager Email Address
               </label>
               <div className="relative">
-                <AtSign className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <Mail className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
-                  id="manager-username"
-                  type="text"
+                  id="manager-email"
+                  type="email"
                   required
-                  autoComplete="username"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="e.g., suresh.floor"
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="manager@cafedurga.in"
                   className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#15803D]"
                 />
               </div>
             </div>
 
-            <div>
-              <label
-                htmlFor="manager-password"
-                className="block text-sm font-medium text-stone-800 mb-1.5"
-              >
-                Password
-              </label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  id="manager-password"
-                  type="password"
-                  required
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter your manager password"
-                  className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#15803D]"
-                />
+            {mode === 'signin' && (
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label
+                    htmlFor="manager-password"
+                    className="block text-sm font-medium text-stone-800"
+                  >
+                    Password
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('reset');
+                      setErrorMsg(null);
+                      setInfoMsg(null);
+                      clearAuthError();
+                    }}
+                    className="text-xs font-medium text-[#15803D] hover:underline"
+                  >
+                    Forgot password?
+                  </button>
+                </div>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    id="manager-password"
+                    type="password"
+                    required
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Enter your manager password"
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#15803D]"
+                  />
+                </div>
               </div>
-            </div>
+            )}
 
             {visibleError && (
               <div
@@ -178,20 +207,46 @@ export const ManagerLoginPage: React.FC<ManagerLoginPageProps> = ({ onNavigate }
               </div>
             )}
 
+            {infoMsg && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+                {infoMsg}
+              </div>
+            )}
+
             <button
               type="submit"
               disabled={submitting || !isConfigured}
               className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#15803D] hover:bg-[#166534] disabled:bg-stone-300 text-white font-semibold text-sm transition-colors"
             >
               <KeyRound className="w-4 h-4" />
-              <span>{submitting ? 'Signing In…' : 'Sign In to Manager Desk'}</span>
+              <span>
+                {submitting
+                  ? 'Signing In…'
+                  : mode === 'signin'
+                    ? 'Sign In to Manager Desk'
+                    : 'Send Reset Link'}
+              </span>
             </button>
+
+            {mode === 'reset' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('signin');
+                  setErrorMsg(null);
+                  clearAuthError();
+                }}
+                className="w-full text-center text-xs font-medium text-stone-600 hover:text-stone-900 pt-1"
+              >
+                Back to Manager Login
+              </button>
+            )}
           </form>
 
           <div className="border-t border-stone-100 pt-4 space-y-2 text-xs text-stone-500 leading-relaxed">
             <p>
-              Forgot your manager password? Ask the Café Durga Owner to reset your password inside
-              the Owner Dashboard.
+              Need manager access? Ask the Café Durga Owner to assign your Supabase Auth email under{' '}
+              <strong>Owner Dashboard → Managers</strong>.
             </p>
             <div className="flex items-center justify-between pt-1">
               <span>Restaurant Owner?</span>

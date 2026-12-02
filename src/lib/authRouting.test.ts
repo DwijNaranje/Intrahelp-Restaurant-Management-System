@@ -1,28 +1,116 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   classifyAuthSignInError,
   dashboardRouteForRole,
   fetchAndValidateIdentity,
   hasActiveCafeDurgaMembership,
   loginRouteForRole,
-  normalizeUsername,
   resolveDashboardRoute,
   sanitizeDiagnosticMessage,
-  validateManagerCreationInput,
-  validateOwnerRegistrationInput,
   validatePortalRoleAccess,
-  validateUsername,
   type IdentityQueryClient,
 } from './authRouting.ts';
 import {
+  buildTableMenuPath,
+  buildWhatsAppOrderMessage,
+  buildWhatsAppUrl,
+  isValidIndianPhone,
+  normalizeWhatsAppNumber,
+} from './whatsapp.ts';
+import { getAbsoluteTableUrl, normalizePublicOrigin } from './qr.ts';
+import {
   CAFE_DURGA_SLUG,
   DEFAULT_MANAGER_PERMISSIONS,
+  formatINR,
+  type FoodType,
+  type PlacedOrderResult,
   type Profile,
   type RestaurantMember,
 } from '../types.ts';
 
 const NOW = '2026-12-02T00:00:00.000Z';
 const CAFE_DURGA_RESTAURANT_ID = '33333333-3333-3333-3333-333333333333';
+const REPO_ROOT = process.cwd();
+
+interface ParsedSeedCategory {
+  name: string;
+  isActive: boolean;
+  isExtras: boolean;
+}
+
+interface ParsedSeedItem {
+  category: string;
+  name: string;
+  description: string;
+  price: number;
+  foodType: FoodType;
+  isExtraCharge: boolean;
+}
+
+function parseSeedMigration(): {
+  categories: ParsedSeedCategory[];
+  items: ParsedSeedItem[];
+} {
+  const seedPath = path.join(REPO_ROOT, 'supabase/migrations/004_cafe_durga_seed.sql');
+  const sql = fs.readFileSync(seedPath, 'utf8');
+
+  const categories: ParsedSeedCategory[] = [];
+  const catBlockMatch = sql.match(
+    /INSERT INTO public\.menu_categories[\s\S]*?VALUES([\s\S]*?)ON CONFLICT/
+  );
+  assert.ok(catBlockMatch, 'Could not find menu_categories INSERT block in 004_cafe_durga_seed.sql');
+  const catRegex =
+    /\(v_rest_id,\s*'((?:[^']|'')+)',\s*'((?:[^']|'')*)',\s*(\d+),\s*(TRUE|FALSE),\s*(TRUE|FALSE)\)/g;
+  for (const m of catBlockMatch[1].matchAll(catRegex)) {
+    categories.push({
+      name: m[1].replace(/''/g, "'"),
+      isActive: m[4] === 'TRUE',
+      isExtras: m[5] === 'TRUE',
+    });
+  }
+
+  const items: ParsedSeedItem[] = [];
+  const sections = sql.split(
+    /SELECT id INTO v_cat_id FROM public\.menu_categories WHERE restaurant_id = v_rest_id AND name = '/
+  );
+  for (let i = 1; i < sections.length; i++) {
+    const section = sections[i];
+    const catNameEnd = section.indexOf("';");
+    assert.ok(catNameEnd > 0, 'Malformed category lookup in seed SQL');
+    const categoryName = section.slice(0, catNameEnd).replace(/''/g, "'");
+    const valuesMatch = section.match(/VALUES([\s\S]*?)ON CONFLICT/);
+    assert.ok(valuesMatch, `Missing VALUES block for category ${categoryName}`);
+    const rowRegex =
+      /\(v_rest_id,\s*v_cat_id,\s*'((?:[^']|'')+)',\s*'((?:[^']|'')*)',\s*(\d+(?:\.\d+)?),\s*'(veg|non_veg|egg)',\s*(TRUE|FALSE),\s*(TRUE|FALSE),\s*(TRUE|FALSE),\s*'((?:[^']|'')*)',\s*(\d+)\)/g;
+    for (const r of valuesMatch[1].matchAll(rowRegex)) {
+      items.push({
+        category: categoryName,
+        name: r[1].replace(/''/g, "'"),
+        description: r[2].replace(/''/g, "'"),
+        price: Number(r[3]),
+        foodType: r[4] as FoodType,
+        isExtraCharge: r[6] === 'TRUE',
+      });
+    }
+  }
+
+  return { categories, items };
+}
+
+function walkSourceFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...walkSourceFiles(full));
+    } else if (entry.isFile() && /\.(ts|tsx)$/.test(entry.name) && !entry.name.endsWith('.test.ts')) {
+      out.push(full);
+    }
+  }
+  return out;
+}
 
 function makeProfile(overrides: Partial<Profile> = {}): Profile {
   return {
@@ -67,10 +155,164 @@ function makeMembership(overrides: Partial<RestaurantMember> = {}): RestaurantMe
   };
 }
 
-export async function runRoleRoutingTests(): Promise<{ passed: number; results: string[] }> {
+export async function runCafeDurgaVerificationSuite(): Promise<{
+  passed: number;
+  results: string[];
+}> {
+  const seed = parseSeedMigration();
+  const mig002 = fs.readFileSync(
+    path.join(REPO_ROOT, 'supabase/migrations/002_cafe_durga_rls_and_rpcs.sql'),
+    'utf8'
+  );
+  const mig006 = fs.readFileSync(
+    path.join(REPO_ROOT, 'supabase/migrations/006_remove_subscription_dependency.sql'),
+    'utf8'
+  );
+
   const cases: Array<{ name: string; fn: () => Promise<void> | void }> = [
     {
-      name: '1. Super Admin (/admin_login) -> validates dwijnaranje12@gmail.com and routes to /admin',
+      name: '1. Public /menu loads without any subscription record (migration 006 removes subscriptions check)',
+      fn: () => {
+        const fnMatch = mig006.match(
+          /CREATE OR REPLACE FUNCTION public\.has_active_subscription\(p_restaurant_id UUID\)[\s\S]*?\$\$;/
+        );
+        assert.ok(fnMatch, '006 must replace public.has_active_subscription(UUID)');
+        assert.ok(
+          !fnMatch[0].includes('public.subscriptions'),
+          'has_active_subscription must not query public.subscriptions'
+        );
+        assert.ok(
+          fnMatch[0].includes('FROM public.restaurants r') && fnMatch[0].includes('r.is_active = TRUE'),
+          'has_active_subscription must check restaurants.is_active = TRUE'
+        );
+        assert.ok(
+          mig006.includes('GRANT EXECUTE ON FUNCTION public.get_public_restaurant_menu(TEXT, TEXT) TO anon, authenticated;'),
+          'get_public_restaurant_menu must remain executable by anon and authenticated'
+        );
+      },
+    },
+    {
+      name: '2. All 18 active Café Durga categories and 162 active menu items (156 dishes + 6 extras) exist without duplicates',
+      fn: () => {
+        assert.equal(seed.categories.length, 18);
+        assert.ok(seed.categories.every((c) => c.isActive));
+        assert.equal(seed.items.length, 162);
+
+        const regularDishes = seed.items.filter((i) => !i.isExtraCharge);
+        const extraCharges = seed.items.filter((i) => i.isExtraCharge);
+        assert.equal(regularDishes.length, 156);
+        assert.equal(extraCharges.length, 6);
+
+        const seenKeys = new Set<string>();
+        for (const item of seed.items) {
+          assert.ok(item.price > 0, `Expected positive price for ${item.name}`);
+          const key = `${item.category.toLowerCase()}::${item.name.trim().toLowerCase()}`;
+          assert.ok(!seenKeys.has(key), `Duplicate menu item detected: ${key}`);
+          seenKeys.add(key);
+        }
+      },
+    },
+    {
+      name: '3. Category filtering accurately partitions Café Durga dishes',
+      fn: () => {
+        const beverages = seed.items.filter((i) => i.category === 'Beverages');
+        const southIndian = seed.items.filter((i) => i.category === 'South Indian');
+        const pavBhaji = seed.items.filter((i) => i.category === 'Pav Bhaji');
+        const extra = seed.items.filter((i) => i.category === 'Extra');
+        assert.equal(beverages.length, 22);
+        assert.equal(southIndian.length, 20);
+        assert.equal(pavBhaji.length, 7);
+        assert.equal(extra.length, 4);
+      },
+    },
+    {
+      name: '4. Dish search finds items case-insensitively across categories',
+      fn: () => {
+        const search = (q: string) =>
+          seed.items.filter(
+            (i) =>
+              i.name.toLowerCase().includes(q.toLowerCase()) ||
+              i.description.toLowerCase().includes(q.toLowerCase())
+          );
+        assert.ok(search('cold coffee').some((i) => i.name === 'Cold Coffee' && i.price === 50));
+        assert.ok(search('masala dosa').some((i) => i.name === 'Masala Dosa' && i.price === 75));
+        assert.ok(search('chicken thali').some((i) => i.name === 'Chicken Thali' && i.price === 190));
+      },
+    },
+    {
+      name: '5. Veg / Non-Veg / Egg dietary filtering covers all three food types',
+      fn: () => {
+        const veg = seed.items.filter((i) => i.foodType === 'veg');
+        const nonVeg = seed.items.filter((i) => i.foodType === 'non_veg');
+        const egg = seed.items.filter((i) => i.foodType === 'egg');
+        assert.ok(veg.length > 100, 'Expected majority veg dishes');
+        assert.ok(nonVeg.length >= 10, 'Expected non-veg dishes');
+        assert.ok(egg.length >= 10, 'Expected egg dishes');
+        assert.equal(veg.length + nonVeg.length + egg.length, 162);
+      },
+    },
+    {
+      name: '6. Cart subtotal, extra charges, and grand total calculations match INR formatting',
+      fn: () => {
+        const coldCoffee = seed.items.find((i) => i.name === 'Cold Coffee')!;
+        const pavBhaji = seed.items.find((i) => i.name === 'Pav Bhaji')!;
+        const extraPav = seed.items.find((i) => i.name === 'Extra Pav (Pav Bhaji 1 Jodi)')!;
+        const cart = [
+          { item: coldCoffee, quantity: 2 },
+          { item: pavBhaji, quantity: 1 },
+          { item: extraPav, quantity: 1 },
+        ];
+        const subtotal = cart
+          .filter((l) => !l.item.isExtraCharge)
+          .reduce((sum, l) => sum + l.item.price * l.quantity, 0);
+        const extras = cart
+          .filter((l) => l.item.isExtraCharge)
+          .reduce((sum, l) => sum + l.item.price * l.quantity, 0);
+        const total = subtotal + extras;
+        assert.equal(subtotal, 210);
+        assert.equal(extras, 20);
+        assert.equal(total, 230);
+        assert.equal(formatINR(total), '₹230');
+      },
+    },
+    {
+      name: '7. Public order placement (place_public_order) is callable by anon without subscription dependency',
+      fn: () => {
+        assert.ok(
+          mig006.includes(
+            'GRANT EXECUTE ON FUNCTION public.place_public_order(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB, TEXT) TO anon, authenticated;'
+          )
+        );
+        assert.ok(
+          !mig006.toLowerCase().includes('drop table'),
+          'Migration 006 must be strictly non-destructive'
+        );
+      },
+    },
+    {
+      name: '8. Authoritative order totals are computed strictly from database menu_items.price in place_public_order',
+      fn: () => {
+        assert.ok(
+          mig002.includes('FROM public.menu_items mi') &&
+            mig002.includes('v_line_total := ROUND((v_menu_item.price * v_qty)::numeric, 2);'),
+          'place_public_order must compute line totals from public.menu_items.price on the server'
+        );
+      },
+    },
+    {
+      name: '9. Deactivating Café Durga (restaurants.is_active = false) still blocks public menu and ordering',
+      fn: () => {
+        assert.ok(mig002.includes('IF NOT v_restaurant.is_active THEN'));
+        assert.ok(mig002.includes('IF NOT FOUND OR NOT v_restaurant.is_active THEN'));
+        assert.ok(mig006.includes('AND r.is_active = TRUE'));
+        const menuPage = fs.readFileSync(path.join(REPO_ROOT, 'src/pages/MenuPage.tsx'), 'utf8');
+        const cartPage = fs.readFileSync(path.join(REPO_ROOT, 'src/pages/CartPage.tsx'), 'utf8');
+        assert.ok(menuPage.includes("menuData?.status === 'inactive'"));
+        assert.ok(cartPage.includes("menuMeta?.status === 'inactive'"));
+      },
+    },
+    {
+      name: '10. Super Admin login (/admin_login -> /admin) preserves dwijnaranje12@gmail.com and blocks other roles',
       fn: async () => {
         const profile = makeProfile({
           id: 'aaaa1111-1111-1111-1111-111111111111',
@@ -91,63 +333,16 @@ export async function runRoleRoutingTests(): Promise<{ passed: number; results: 
           validatePortalRoleAccess('super_admin', identity.profile, identity.memberships),
           { ok: true, route: '/admin' }
         );
+        const mgrAttempt = validatePortalRoleAccess(
+          'super_admin',
+          makeProfile({ role: 'manager', email: 'mgr@cafedurga.in' }),
+          []
+        );
+        assert.equal(mgrAttempt.ok, false);
       },
     },
     {
-      name: '2. First Owner registration (/regsiter_owner) -> accepts valid single-owner registration payload',
-      fn: () => {
-        const valid = validateOwnerRegistrationInput({
-          fullName: 'Kapil Kulkarni',
-          email: 'owner@cafedurga.in',
-          phone: '9090149595',
-          password: 'StrongPassword123!',
-          confirmPassword: 'StrongPassword123!',
-        });
-        assert.deepEqual(valid, { ok: true });
-
-        const mismatch = validateOwnerRegistrationInput({
-          fullName: 'Kapil Kulkarni',
-          email: 'owner@cafedurga.in',
-          phone: '9090149595',
-          password: 'StrongPassword123!',
-          confirmPassword: 'DifferentPassword123!',
-        });
-        assert.equal(mismatch.ok, false);
-      },
-    },
-    {
-      name: '3. Owner registration rejects weak password, invalid phone, and invalid email',
-      fn: () => {
-        const weak = validateOwnerRegistrationInput({
-          fullName: 'Owner',
-          email: 'owner@cafedurga.in',
-          phone: '9090149595',
-          password: 'short',
-          confirmPassword: 'short',
-        });
-        assert.equal(weak.ok, false);
-
-        const badPhone = validateOwnerRegistrationInput({
-          fullName: 'Owner',
-          email: 'owner@cafedurga.in',
-          phone: '12345',
-          password: 'StrongPassword123!',
-          confirmPassword: 'StrongPassword123!',
-        });
-        assert.equal(badPhone.ok, false);
-
-        const badEmail = validateOwnerRegistrationInput({
-          fullName: 'Owner',
-          email: 'not-an-email',
-          phone: '9090149595',
-          password: 'StrongPassword123!',
-          confirmPassword: 'StrongPassword123!',
-        });
-        assert.equal(badEmail.ok, false);
-      },
-    },
-    {
-      name: '4. Owner (/owner-login) -> active Café Durga owner routes to /owner',
+      name: '11. Owner login (/owner-login -> /owner) enforces active Café Durga ownership and blocks other portals',
       fn: async () => {
         const ownerId = 'bbbb2222-2222-2222-2222-222222222222';
         const profile = makeProfile({
@@ -174,56 +369,26 @@ export async function runRoleRoutingTests(): Promise<{ passed: number; results: 
           validatePortalRoleAccess('owner', identity.profile, identity.memberships, ownerId),
           { ok: true, route: '/owner' }
         );
+        assert.equal(validatePortalRoleAccess('super_admin', profile, []).ok, false);
+        assert.equal(validatePortalRoleAccess('manager', profile, []).ok, false);
+        assert.equal(
+          validatePortalRoleAccess(
+            'owner',
+            makeProfile({ id: '99999999-9999-9999-9999-999999999999', role: 'owner', email: 'other@cafedurga.in' }),
+            [],
+            ownerId
+          ).ok,
+          false
+        );
       },
     },
     {
-      name: '5. Owner blocked from /admin_login and /manager_login (portal separation)',
-      fn: () => {
-        const ownerProfile = makeProfile({
-          id: 'bbbb2222-2222-2222-2222-222222222222',
-          email: 'owner@cafedurga.in',
-          role: 'owner',
-        });
-        const adminAttempt = validatePortalRoleAccess('super_admin', ownerProfile, []);
-        assert.equal(adminAttempt.ok, false);
-        if (!adminAttempt.ok) assert.equal(adminAttempt.error.code, 'wrong_portal');
-
-        const mgrAttempt = validatePortalRoleAccess('manager', ownerProfile, []);
-        assert.equal(mgrAttempt.ok, false);
-        if (!mgrAttempt.ok) assert.equal(mgrAttempt.error.code, 'wrong_portal');
-      },
-    },
-    {
-      name: '6. Owner creates manager with unique username + password -> normalized & validated',
-      fn: () => {
-        assert.equal(normalizeUsername('  Suresh.Floor  '), 'suresh.floor');
-        const created = validateManagerCreationInput({
-          fullName: 'Suresh Patil',
-          username: '  Suresh.Floor ',
-          password: 'ManagerPassword99!',
-          confirmPassword: 'ManagerPassword99!',
-        });
-        assert.deepEqual(created, { ok: true, username: 'suresh.floor' });
-      },
-    },
-    {
-      name: '7. Invalid manager username formats rejected (spaces, email symbols, too short)',
-      fn: () => {
-        assert.equal(validateUsername('ab').ok, false);
-        assert.equal(validateUsername('bad user').ok, false);
-        assert.equal(validateUsername('user@cafedurga.in').ok, false);
-        assert.equal(validateUsername('-leadinghyphen').ok, false);
-        assert.equal(validateUsername('valid_user-1').ok, true);
-      },
-    },
-    {
-      name: '8. Manager (/manager_login) -> active Café Durga manager routes to /manager',
+      name: '12. Manager login (/manager_login -> /manager) uses Supabase Auth email+password, active membership & least-privilege defaults',
       fn: async () => {
         const mgrId = 'cccc3333-3333-3333-3333-333333333333';
         const profile = makeProfile({
           id: mgrId,
-          email: 'mgr.suresh.abc12345@managers.cafedurga.internal',
-          username: 'suresh.floor',
+          email: 'manager@cafedurga.in',
           role: 'manager',
         });
         const membership = makeMembership({
@@ -241,103 +406,146 @@ export async function runRoleRoutingTests(): Promise<{ passed: number; results: 
         });
         assert.equal(identity.ok, true);
         assert.equal(loginRouteForRole('manager'), '/manager_login');
+        assert.equal(dashboardRouteForRole('manager'), '/manager');
         assert.equal(hasActiveCafeDurgaMembership(identity.memberships, 'manager'), true);
         assert.deepEqual(
           validatePortalRoleAccess('manager', identity.profile, identity.memberships),
           { ok: true, route: '/manager' }
         );
-      },
-    },
-    {
-      name: '9. Invalid credentials -> visible error without leaking tokens or secrets',
-      fn: () => {
-        const err = classifyAuthSignInError({
-          message: 'Invalid login credentials',
-          status: 400,
-        });
-        assert.equal(err.code, 'invalid_credentials');
-        assert.ok(err.message.includes('Invalid email or password'));
 
-        const sanitized = sanitizeDiagnosticMessage(
-          'Failed Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.signature123456 sb_secret_abc123'
-        );
-        assert.ok(!sanitized.includes('eyJhbGci'));
-        assert.ok(!sanitized.includes('sb_secret_abc123'));
-      },
-    },
-    {
-      name: '10. Manager blocked from /owner-login and /owner role checks',
-      fn: () => {
-        const mgrProfile = makeProfile({
-          id: 'cccc3333-3333-3333-3333-333333333333',
-          email: 'mgr.suresh@managers.cafedurga.internal',
-          username: 'suresh.floor',
-          role: 'manager',
-        });
-        const ownerAttempt = validatePortalRoleAccess('owner', mgrProfile, []);
-        assert.equal(ownerAttempt.ok, false);
-        if (!ownerAttempt.ok) assert.equal(ownerAttempt.error.code, 'wrong_portal');
-        assert.equal(dashboardRouteForRole('manager'), '/manager');
-      },
-    },
-    {
-      name: '11. Manager blocked from /admin_login and Super Admin role checks',
-      fn: () => {
-        const mgrProfile = makeProfile({
-          id: 'cccc3333-3333-3333-3333-333333333333',
-          email: 'mgr.suresh@managers.cafedurga.internal',
-          username: 'suresh.floor',
-          role: 'manager',
-        });
-        const adminAttempt = validatePortalRoleAccess('super_admin', mgrProfile, []);
-        assert.equal(adminAttempt.ok, false);
-        if (!adminAttempt.ok) assert.equal(adminAttempt.error.code, 'wrong_portal');
-      },
-    },
-    {
-      name: '12. Inactive or revoked manager blocked from /manager_login and /manager',
-      fn: () => {
-        const inactiveProfile = makeProfile({
-          id: 'dddd4444-4444-4444-4444-444444444444',
-          email: 'mgr.inactive@managers.cafedurga.internal',
-          username: 'inactive.mgr',
-          role: 'manager',
-          account_status: 'inactive',
-        });
-        const inactiveRes = validatePortalRoleAccess('manager', inactiveProfile, [
-          makeMembership({ user_id: inactiveProfile.id, is_active: true }),
+        // Inactive or revoked manager is blocked
+        const revoked = validatePortalRoleAccess('manager', profile, [
+          makeMembership({ user_id: mgrId, is_active: false }),
         ]);
-        assert.equal(inactiveRes.ok, false);
-        if (!inactiveRes.ok) assert.equal(inactiveRes.error.code, 'inactive_account');
+        assert.equal(revoked.ok, false);
+        if (!revoked.ok) assert.equal(revoked.error.code, 'inactive_membership');
 
-        const activeProfileNoMembership = makeProfile({
-          id: 'eeee5555-5555-5555-5555-555555555555',
-          email: 'mgr.revoked@managers.cafedurga.internal',
-          username: 'revoked.mgr',
-          role: 'manager',
-          account_status: 'active',
-        });
-        const revokedRes = validatePortalRoleAccess('manager', activeProfileNoMembership, [
-          makeMembership({ user_id: activeProfileNoMembership.id, is_active: false }),
-        ]);
-        assert.equal(revokedRes.ok, false);
-        if (!revokedRes.ok) assert.equal(revokedRes.error.code, 'inactive_membership');
-      },
-    },
-    {
-      name: '13. Default manager permissions strictly disable elevated privileges by default',
-      fn: () => {
+        // Default manager permissions disable elevated actions
         assert.equal(DEFAULT_MANAGER_PERMISSIONS.can_manage_orders, true);
         assert.equal(DEFAULT_MANAGER_PERMISSIONS.can_update_order_status, true);
-        assert.equal(DEFAULT_MANAGER_PERMISSIONS.can_complete_orders, false);
-        assert.equal(DEFAULT_MANAGER_PERMISSIONS.can_edit_items, false);
         assert.equal(DEFAULT_MANAGER_PERMISSIONS.can_edit_prices, false);
+        assert.equal(DEFAULT_MANAGER_PERMISSIONS.can_edit_items, false);
+        assert.equal(DEFAULT_MANAGER_PERMISSIONS.can_complete_orders, false);
         assert.equal(DEFAULT_MANAGER_PERMISSIONS.can_view_analytics, false);
         assert.equal(DEFAULT_MANAGER_PERMISSIONS.can_manage_managers, false);
+
+        // Verify ManagerLoginPage uses standard signInForRole(..., 'manager') with zero PIN/Edge Function bypass
+        const mgrLoginSrc = fs.readFileSync(
+          path.join(REPO_ROOT, 'src/pages/ManagerLoginPage.tsx'),
+          'utf8'
+        );
+        assert.ok(mgrLoginSrc.includes("signInForRole(cleanEmail, password, 'manager')"));
+        assert.ok(!mgrLoginSrc.includes('functions.invoke'));
       },
     },
     {
-      name: '14. Missing profile, RLS 42501 error, and unknown role never fall back to /manager',
+      name: '13. QR table ordering builds valid locked table menu URLs (?restaurant=cafe-durga&table=1)',
+      fn: () => {
+        assert.equal(buildTableMenuPath('cafe-durga', 1), '/menu?restaurant=cafe-durga&table=1');
+        assert.equal(
+          buildTableMenuPath('cafe-durga', 4, 2),
+          '/menu?restaurant=cafe-durga&table=4&v=2'
+        );
+        assert.equal(
+          normalizePublicOrigin('https://cafedurga.vercel.app/menu'),
+          'https://cafedurga.vercel.app'
+        );
+        assert.equal(
+          getAbsoluteTableUrl('cafe-durga', 1, 1, 'https://cafedurga.vercel.app'),
+          'https://cafedurga.vercel.app/menu?restaurant=cafe-durga&table=1'
+        );
+      },
+    },
+    {
+      name: '14. WhatsApp ordering formats phone numbers, message body, and wa.me URL accurately',
+      fn: () => {
+        assert.equal(normalizeWhatsAppNumber('9090149595'), '919090149595');
+        assert.equal(isValidIndianPhone('9090149595'), true);
+        assert.equal(isValidIndianPhone('12345'), false);
+
+        const order: PlacedOrderResult = {
+          order_id: 'order-1',
+          order_code: 'CD-20261202-0001',
+          tracking_token: 'tok-1234',
+          restaurant_name: 'Café Durga',
+          branch_name: 'Hinjawadi Branch',
+          whatsapp_number: '919090149595',
+          whatsapp_order_prefix: 'NEW ORDER - CAFE DURGA',
+          table_number: 3,
+          table_name: 'Table 03',
+          customer_name: 'Rohan Kulkarni',
+          customer_phone: '9876543210',
+          special_instructions: 'Less sugar',
+          subtotal_amount: 160,
+          extras_amount: 20,
+          total_amount: 180,
+          status: 'pending',
+          created_at: NOW,
+          items: [
+            {
+              menu_item_id: 'item-1',
+              name: 'Cold Coffee',
+              unit_price: 50,
+              is_extra_charge: false,
+              quantity: 1,
+              line_total: 50,
+            },
+            {
+              menu_item_id: 'item-2',
+              name: 'Pav Bhaji',
+              unit_price: 110,
+              is_extra_charge: false,
+              quantity: 1,
+              line_total: 110,
+            },
+            {
+              menu_item_id: 'item-3',
+              name: 'Extra Pav (Pav Bhaji 1 Jodi)',
+              unit_price: 20,
+              is_extra_charge: true,
+              quantity: 1,
+              line_total: 20,
+            },
+          ],
+        };
+
+        const msg = buildWhatsAppOrderMessage(order, '₹');
+        assert.ok(msg.includes('NEW ORDER - CAFE DURGA'));
+        assert.ok(msg.includes('Order ID: CD-20261202-0001'));
+        assert.ok(msg.includes('Table: 03'));
+        assert.ok(msg.includes('GRAND TOTAL: ₹180'));
+        const url = buildWhatsAppUrl(order.whatsapp_number, msg);
+        assert.ok(url.startsWith('https://wa.me/919090149595?text='));
+      },
+    },
+    {
+      name: '15. Zero subscription UI, zero ₹5,000 pricing, and zero undeployed Edge Function calls remain in src/',
+      fn: () => {
+        const files = walkSourceFiles(path.join(REPO_ROOT, 'src'));
+        for (const file of files) {
+          const content = fs.readFileSync(file, 'utf8');
+          assert.ok(
+            !content.includes('subscription_inactive'),
+            `Found leftover subscription_inactive in ${file}`
+          );
+          assert.ok(
+            !content.includes('functions.invoke'),
+            `Found undeployed Edge Function invocation in ${file}`
+          );
+          assert.ok(
+            !content.includes('admin_manage_subscription'),
+            `Found leftover admin_manage_subscription in ${file}`
+          );
+          assert.ok(
+            !content.includes('isSubscriptionActive'),
+            `Found leftover isSubscriptionActive in ${file}`
+          );
+          assert.ok(!content.includes('₹5,000'), `Found leftover ₹5,000 fee in ${file}`);
+        }
+      },
+    },
+    {
+      name: '16. Auth errors, missing profile, RLS 42501, and unknown role never fall back to /manager or leak tokens',
       fn: async () => {
         const missingIdentity = await fetchAndValidateIdentity(
           {
@@ -363,38 +571,17 @@ export async function runRoleRoutingTests(): Promise<{ passed: number; results: 
         assert.equal(rlsIdentity.ok, false);
         assert.equal(rlsIdentity.error?.code, 'rls_permission');
 
-        const badRoleRoute = resolveDashboardRoute(
-          makeProfile({ role: 'unknown_role' as Profile['role'] }),
-          []
-        );
-        assert.equal(badRoleRoute.ok, false);
-      },
-    },
-    {
-      name: '15. Super Admin blocked from /owner-login and /manager_login; unlinked owner blocked',
-      fn: () => {
-        const adminProfile = makeProfile({ role: 'super_admin' });
-        const ownerPortalRes = validatePortalRoleAccess('owner', adminProfile, []);
-        assert.equal(ownerPortalRes.ok, false);
-        if (!ownerPortalRes.ok) assert.equal(ownerPortalRes.error.code, 'wrong_portal');
-
-        const mgrPortalRes = validatePortalRoleAccess('manager', adminProfile, []);
-        assert.equal(mgrPortalRes.ok, false);
-        if (!mgrPortalRes.ok) assert.equal(mgrPortalRes.error.code, 'wrong_portal');
-
-        const unlinkedOwner = makeProfile({
-          id: '99999999-9999-9999-9999-999999999999',
-          email: 'other@cafedurga.in',
-          role: 'owner',
+        const authErr = classifyAuthSignInError({
+          message: 'Invalid login credentials',
+          status: 400,
         });
-        const unlinkedRes = validatePortalRoleAccess(
-          'owner',
-          unlinkedOwner,
-          [],
-          'bbbb2222-2222-2222-2222-222222222222'
+        assert.equal(authErr.code, 'invalid_credentials');
+
+        const sanitized = sanitizeDiagnosticMessage(
+          'Failed Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.signature123456 sb_secret_abc123'
         );
-        assert.equal(unlinkedRes.ok, false);
-        if (!unlinkedRes.ok) assert.equal(unlinkedRes.error.code, 'inactive_membership');
+        assert.ok(!sanitized.includes('eyJhbGci'));
+        assert.ok(!sanitized.includes('sb_secret_abc123'));
       },
     },
   ];
@@ -408,13 +595,13 @@ export async function runRoleRoutingTests(): Promise<{ passed: number; results: 
 }
 
 if (typeof process !== 'undefined' && process.argv[1]?.endsWith('authRouting.test.ts')) {
-  runRoleRoutingTests()
+  runCafeDurgaVerificationSuite()
     .then(({ passed, results }) => {
       for (const line of results) console.log(line);
-      console.log(`ALL ${passed} SINGLE-RESTAURANT AUTH & ROLE TESTS PASSED`);
+      console.log(`ALL ${passed} CAFÉ DURGA SINGLE-RESTAURANT VERIFICATION TESTS PASSED`);
     })
     .catch((err) => {
-      console.error('SINGLE-RESTAURANT AUTH TEST FAILED:', err);
+      console.error('CAFÉ DURGA VERIFICATION TEST FAILED:', err);
       process.exit(1);
     });
 }

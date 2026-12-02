@@ -234,7 +234,7 @@ export function validatePortalRoleAccess(
           message:
             profile.role === 'super_admin'
               ? 'Super Admin accounts cannot sign in on Owner Login. Please use /admin_login.'
-              : 'Manager accounts cannot sign in on Owner Login. Please use /manager_login with your username.',
+              : 'Manager accounts cannot sign in on Owner Login. Please use /manager_login.',
         },
       };
     }
@@ -329,7 +329,7 @@ export function classifyProfileQueryError(
       error: {
         code: 'missing_schema',
         message:
-          'Database migrations are missing: the public.profiles table was not found. Run migrations 001 through 005 in your Supabase SQL Editor.',
+          'Database migrations are missing: the public.profiles table was not found. Run migrations 001 through 006 in your Supabase SQL Editor.',
       },
     };
   }
@@ -379,7 +379,7 @@ export function validateLoadedProfile(
       ok: false,
       error: {
         code: 'missing_profile',
-        message: `Signed in to Supabase Auth${emailLabel}, but no matching public.profiles row exists for Auth UUID ${authUser.id}. Ensure migrations 001–005 have been run and a public.profiles record exists with this exact id.`,
+        message: `Signed in to Supabase Auth${emailLabel}, but no matching public.profiles row exists for Auth UUID ${authUser.id}. Ensure migrations 001–006 have been run and a public.profiles record exists with this exact id.`,
       },
     };
   }
@@ -539,7 +539,7 @@ export async function fetchAndValidateIdentity(
         error: {
           code: 'missing_schema',
           message:
-            'Database migrations are incomplete: public.restaurant_members was not found. Run migrations 001 through 005 in your Supabase SQL Editor.',
+            'Database migrations are incomplete: public.restaurant_members was not found. Run migrations 001 through 006 in your Supabase SQL Editor.',
         },
       };
     }

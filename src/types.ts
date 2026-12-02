@@ -9,7 +9,6 @@ export type OrderStatus =
   | 'ready'
   | 'completed'
   | 'cancelled';
-export type SubscriptionStatus = 'pending' | 'active' | 'expired' | 'suspended';
 
 export interface ManagerPermissions {
   can_manage_orders: boolean;
@@ -88,7 +87,6 @@ export interface Restaurant {
   is_active: boolean;
   created_at: string;
   updated_at: string;
-  subscription?: Subscription | null;
 }
 
 export interface RestaurantSettings {
@@ -212,36 +210,6 @@ export interface Review {
   updated_at: string;
 }
 
-export interface Subscription {
-  id: string;
-  restaurant_id: string;
-  owner_id: string | null;
-  plan_name: string;
-  monthly_amount: number;
-  status: SubscriptionStatus;
-  start_date: string | null;
-  expiry_date: string | null;
-  notes: string;
-  created_at: string;
-  updated_at: string;
-  restaurant?: Pick<Restaurant, 'id' | 'name' | 'branch_name' | 'slug' | 'is_active'>;
-}
-
-export interface SubscriptionHistory {
-  id: string;
-  subscription_id: string;
-  restaurant_id: string;
-  owner_id: string | null;
-  action: 'created' | 'activated' | 'extended' | 'expired' | 'suspended' | 'trial_started';
-  amount: number;
-  duration_days: number;
-  previous_expiry_date: string | null;
-  new_expiry_date: string | null;
-  notes: string;
-  performed_by: string | null;
-  created_at: string;
-}
-
 export interface AdminAuditLog {
   id: string;
   actor_id: string | null;
@@ -284,7 +252,7 @@ export interface PublicApprovedReview {
 }
 
 export interface PublicMenuResponse {
-  status: 'ok' | 'not_found' | 'inactive' | 'subscription_inactive';
+  status: 'ok' | 'not_found' | 'inactive';
   restaurant?: {
     name: string;
     branch_name: string;
@@ -473,13 +441,6 @@ export function isSafeHttpUrl(url: string | null | undefined): boolean {
   } catch {
     return false;
   }
-}
-
-export function isSubscriptionActive(sub: Subscription | null | undefined): boolean {
-  if (!sub) return false;
-  if (sub.status !== 'active') return false;
-  if (!sub.expiry_date) return true;
-  return new Date(sub.expiry_date).getTime() > Date.now();
 }
 
 export const ORDER_STATUS_META: Record<

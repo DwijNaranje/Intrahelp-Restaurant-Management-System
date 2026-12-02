@@ -114,8 +114,7 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
   const allowWalkin = settings?.allow_walkin_orders ?? false;
   const allowWhatsapp = settings?.allow_whatsapp_orders ?? true;
   const tableInactive = Boolean(menuMeta?.table_inactive);
-  const subscriptionInactive =
-    menuMeta?.status === 'subscription_inactive' || menuMeta?.status === 'inactive';
+  const restaurantInactive = menuMeta?.status === 'inactive';
 
   const missingTableBlock = !lockedTable && !allowWalkin;
 
@@ -150,7 +149,7 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
       setFormError('This table QR is currently inactive. Please check with Café Durga staff.');
       return;
     }
-    if (subscriptionInactive) {
+    if (restaurantInactive) {
       setFormError('Ordering is temporarily unavailable for this branch.');
       return;
     }
@@ -569,7 +568,7 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
                     </div>
                   )}
 
-                  {subscriptionInactive && (
+                  {restaurantInactive && (
                     <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-xs text-amber-900">
                       Online ordering is temporarily paused for this restaurant. Please order
                       directly with our counter staff.
@@ -677,7 +676,7 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
                       loadingMeta ||
                       missingTableBlock ||
                       tableInactive ||
-                      subscriptionInactive ||
+                      restaurantInactive ||
                       !hasMainDish
                     }
                     className="w-full inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-xl bg-[#15803D] hover:bg-[#166534] disabled:bg-stone-300 disabled:cursor-not-allowed text-white font-semibold text-sm transition-colors"

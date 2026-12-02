@@ -48,14 +48,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
     {
       title: 'Manager Login',
       route: '/manager_login',
-      description: 'Sign in with your unique manager username and password to manage kitchen & floor orders.',
+      description: 'Sign in with your assigned Café Durga manager email and password to manage kitchen & floor orders.',
       icon: ClipboardList,
       accent: 'text-[#15803D]',
     },
     {
       title: 'Super Admin Login',
       route: '/admin_login',
-      description: 'Protected Café Durga system oversight, subscription status, and audit logs.',
+      description: 'Protected Café Durga account administration, owner assignment, and system audit logs.',
       icon: ShieldCheck,
       accent: 'text-[#2E1638]',
     },
@@ -160,10 +160,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
                   </div>
                   <div>
                     <h2 className="font-semibold text-sm text-[#15803D]">
-                      First-Time Owner Registration
+                      First-Time Owner Setup Guide
                     </h2>
                     <p className="text-xs text-stone-600 mt-0.5 leading-relaxed">
-                      Register the single owner account for {CAFE_DURGA_DISPLAY_NAME}.
+                      View steps to provision and link the single owner account for{' '}
+                      {CAFE_DURGA_DISPLAY_NAME}.
                     </p>
                   </div>
                 </div>

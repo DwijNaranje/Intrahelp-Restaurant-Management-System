@@ -176,7 +176,7 @@ export const MenuPage: React.FC<MenuPageProps> = ({
           </div>
         )}
 
-        {menuData?.status === 'inactive' || menuData?.status === 'subscription_inactive' ? (
+        {menuData?.status === 'inactive' ? (
           <div className="rounded-2xl border border-stone-200 bg-white p-10 text-center space-y-3">
             <h1 className="font-display text-2xl font-bold text-[#2E1638]">
               {menuData.restaurant?.name || 'Café Durga'} Menu Temporarily Unavailable

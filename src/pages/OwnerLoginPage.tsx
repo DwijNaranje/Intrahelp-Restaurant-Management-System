@@ -262,7 +262,7 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({ onNavigate }) =>
                   onClick={() => onNavigate('/regsiter_owner')}
                   className="font-semibold text-[#15803D] hover:underline"
                 >
-                  Register Owner
+                  Owner Setup Guide
                 </button>
               </div>
             )}

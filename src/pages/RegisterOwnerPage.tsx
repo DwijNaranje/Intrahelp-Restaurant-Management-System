@@ -1,8 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Lock, Mail, Phone, ShieldAlert, User, UserPlus } from 'lucide-react';
+import { ArrowLeft, ShieldAlert, ShieldCheck, Store } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
-import { validateOwnerRegistrationInput } from '../lib/authRouting.ts';
-import { checkCafeDurgaOwnerExists, registerCafeDurgaOwner } from '../lib/dataService.ts';
+import { checkCafeDurgaOwnerExists } from '../lib/dataService.ts';
 import { BrandMark } from '../components/BrandMark.tsx';
 import { SetupBanner } from '../components/SetupBanner.tsx';
 import { CAFE_DURGA_DISPLAY_NAME } from '../types.ts';
@@ -14,28 +13,11 @@ interface RegisterOwnerPageProps {
 const OWNER_EXISTS_MESSAGE = 'Café Durga already has an owner account. Please use Owner Login.';
 
 export const RegisterOwnerPage: React.FC<RegisterOwnerPageProps> = ({ onNavigate }) => {
-  const {
-    profile,
-    loading: authLoading,
-    isConfigured,
-    schemaNeedsMigration,
-    signInForRole,
-    clearAuthError,
-  } = useAuth();
+  const { profile, loading: authLoading, isConfigured, schemaNeedsMigration } = useAuth();
 
   const [checkingOwner, setCheckingOwner] = useState<boolean>(isConfigured);
   const [ownerExists, setOwnerExists] = useState<boolean>(false);
   const [checkError, setCheckError] = useState<string | null>(null);
-
-  const [fullName, setFullName] = useState<string>('');
-  const [email, setEmail] = useState<string>('');
-  const [phone, setPhone] = useState<string>('');
-  const [password, setPassword] = useState<string>('');
-  const [confirmPassword, setConfirmPassword] = useState<string>('');
-
-  const [submitting, setSubmitting] = useState<boolean>(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!authLoading && profile?.role === 'owner') {
@@ -61,7 +43,7 @@ export const RegisterOwnerPage: React.FC<RegisterOwnerPageProps> = ({ onNavigate
         setCheckError(
           err instanceof Error
             ? err.message
-            : 'Unable to check Café Durga owner registration status.'
+            : 'Unable to check Café Durga owner setup status.'
         );
       })
       .finally(() => {
@@ -71,50 +53,6 @@ export const RegisterOwnerPage: React.FC<RegisterOwnerPageProps> = ({ onNavigate
       mounted = false;
     };
   }, [isConfigured]);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    clearAuthError();
-
-    const validation = validateOwnerRegistrationInput({
-      fullName,
-      email,
-      phone,
-      password,
-      confirmPassword,
-    });
-    if (!validation.ok) {
-      setErrorMsg(validation.error);
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      await registerCafeDurgaOwner({
-        fullName,
-        email,
-        phone,
-        password,
-        confirmPassword,
-      });
-
-      setSuccessMsg('Owner account registered for Café Durga – Hinjawadi Branch. Signing you in…');
-      const res = await signInForRole(email, password, 'owner');
-      onNavigate(res.route);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to register owner account.';
-      if (msg.toLowerCase().includes('already has an owner')) {
-        setOwnerExists(true);
-        setErrorMsg(OWNER_EXISTS_MESSAGE);
-      } else {
-        setErrorMsg(msg);
-      }
-    } finally {
-      setSubmitting(false);
-    }
-  };
 
   return (
     <div className="min-h-screen bg-[#FAF9F6] flex flex-col justify-between px-4 py-8">
@@ -144,18 +82,18 @@ export const RegisterOwnerPage: React.FC<RegisterOwnerPageProps> = ({ onNavigate
             <BrandMark name="Café Durga" />
             <div>
               <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#2E1638]">
-                Café Durga – Owner Registration
+                Café Durga – Owner Account Setup
               </h1>
               <p className="text-sm text-stone-600 mt-1.5 leading-relaxed">
-                Owner registration is exclusively for {CAFE_DURGA_DISPLAY_NAME}. Only one owner
-                account can be registered.
+                This system exclusively serves {CAFE_DURGA_DISPLAY_NAME}. Public self-registration
+                is disabled to protect restaurant ownership.
               </p>
             </div>
           </div>
 
           {checkingOwner ? (
             <div className="py-10 text-center text-sm text-stone-500">
-              Checking Café Durga owner registration availability…
+              Checking Café Durga owner setup status…
             </div>
           ) : ownerExists ? (
             <div className="p-5 rounded-xl bg-amber-50 border border-amber-200 space-y-4">
@@ -164,8 +102,8 @@ export const RegisterOwnerPage: React.FC<RegisterOwnerPageProps> = ({ onNavigate
                 <div className="space-y-1">
                   <p className="text-sm font-semibold text-amber-950">{OWNER_EXISTS_MESSAGE}</p>
                   <p className="text-xs text-amber-900/90 leading-relaxed">
-                    Additional owner sign-ups are permanently locked for {CAFE_DURGA_DISPLAY_NAME}.
-                    To transfer ownership, contact the Super Admin.
+                    Ownership is locked to {CAFE_DURGA_DISPLAY_NAME}. Sign in using the dedicated
+                    Owner Login portal, or contact the Super Admin to transfer ownership.
                   </p>
                 </div>
               </div>
@@ -174,11 +112,12 @@ export const RegisterOwnerPage: React.FC<RegisterOwnerPageProps> = ({ onNavigate
                 onClick={() => onNavigate('/owner-login')}
                 className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#2E1638] hover:bg-[#3f1f4d] text-white font-semibold text-sm transition-colors"
               >
-                Go to Owner Login
+                <Store className="w-4 h-4" />
+                <span>Go to Owner Login</span>
               </button>
             </div>
           ) : (
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="space-y-4">
               {checkError && (
                 <div
                   role="alert"
@@ -188,152 +127,51 @@ export const RegisterOwnerPage: React.FC<RegisterOwnerPageProps> = ({ onNavigate
                 </div>
               )}
 
-              <div>
-                <label
-                  htmlFor="owner-reg-name"
-                  className="block text-sm font-medium text-stone-800 mb-1.5"
+              <div className="p-5 rounded-xl bg-stone-50 border border-stone-200 space-y-3 text-xs text-stone-700 leading-relaxed">
+                <div className="flex items-center gap-2 font-semibold text-sm text-[#2E1638]">
+                  <ShieldCheck className="w-4 h-4 text-[#15803D]" />
+                  <span>How to provision the single Café Durga Owner account</span>
+                </div>
+                <ol className="list-decimal list-inside space-y-2">
+                  <li>
+                    Create the Owner user with email and password inside{' '}
+                    <strong>Supabase Dashboard → Authentication → Users</strong> (confirm email).
+                  </li>
+                  <li>
+                    Sign in to the <strong>Super Admin Portal</strong> at{' '}
+                    <span className="font-mono">/admin_login</span> → <strong>Branch &amp; Owner</strong>{' '}
+                    and assign that email as the Café Durga Owner.
+                  </li>
+                  <li>
+                    Sign in at <span className="font-mono">/owner-login</span> with the Owner email
+                    and password to open <span className="font-mono">/owner</span>.
+                  </li>
+                </ol>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/admin_login')}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[#2E1638] hover:bg-[#3f1f4d] text-white font-semibold text-sm transition-colors"
                 >
-                  Full Name *
-                </label>
-                <div className="relative">
-                  <User className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    id="owner-reg-name"
-                    type="text"
-                    required
-                    minLength={2}
-                    autoComplete="name"
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Café Durga Owner Name"
-                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#15803D]"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label
-                    htmlFor="owner-reg-email"
-                    className="block text-sm font-medium text-stone-800 mb-1.5"
-                  >
-                    Email Address *
-                  </label>
-                  <div className="relative">
-                    <Mail className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      id="owner-reg-email"
-                      type="email"
-                      required
-                      autoComplete="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="owner@cafedurga.in"
-                      className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#15803D]"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="owner-reg-phone"
-                    className="block text-sm font-medium text-stone-800 mb-1.5"
-                  >
-                    Phone Number *
-                  </label>
-                  <div className="relative">
-                    <Phone className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      id="owner-reg-phone"
-                      type="tel"
-                      required
-                      autoComplete="tel"
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="9090149595"
-                      className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-stone-300 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#15803D]"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label
-                    htmlFor="owner-reg-password"
-                    className="block text-sm font-medium text-stone-800 mb-1.5"
-                  >
-                    Password *
-                  </label>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      id="owner-reg-password"
-                      type="password"
-                      required
-                      minLength={8}
-                      autoComplete="new-password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Min. 8 characters"
-                      className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#15803D]"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="owner-reg-confirm"
-                    className="block text-sm font-medium text-stone-800 mb-1.5"
-                  >
-                    Confirm Password *
-                  </label>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      id="owner-reg-confirm"
-                      type="password"
-                      required
-                      minLength={8}
-                      autoComplete="new-password"
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="Re-enter password"
-                      className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#15803D]"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {errorMsg && (
-                <div
-                  role="alert"
-                  className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 leading-relaxed"
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>Super Admin Login</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/owner-login')}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-stone-300 bg-white hover:bg-stone-50 text-stone-900 font-semibold text-sm transition-colors"
                 >
-                  {errorMsg}
-                </div>
-              )}
-
-              {successMsg && (
-                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-[#15803D] shrink-0" />
-                  <span>{successMsg}</span>
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={submitting || !isConfigured}
-                className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#15803D] hover:bg-[#166534] disabled:bg-stone-300 text-white font-semibold text-sm transition-colors"
-              >
-                <UserPlus className="w-4 h-4" />
-                <span>{submitting ? 'Registering Owner…' : 'Register Café Durga Owner Account'}</span>
-              </button>
-            </form>
+                  <Store className="w-4 h-4" />
+                  <span>Owner Login</span>
+                </button>
+              </div>
+            </div>
           )}
 
           <div className="border-t border-stone-100 pt-4 flex items-center justify-between text-xs text-stone-500">
-            <span>Already registered as the owner?</span>
+            <span>Already have an Owner account?</span>
             <button
               type="button"
               onClick={() => onNavigate('/owner-login')}
@@ -346,7 +184,7 @@ export const RegisterOwnerPage: React.FC<RegisterOwnerPageProps> = ({ onNavigate
       </div>
 
       <p className="text-center text-xs text-stone-400 mt-8">
-        {CAFE_DURGA_DISPLAY_NAME} · Single-Owner Registration
+        {CAFE_DURGA_DISPLAY_NAME} · Protected Owner Setup
       </p>
     </div>
   );

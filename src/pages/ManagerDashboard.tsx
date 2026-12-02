@@ -13,7 +13,6 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import {
-  createCafeDurgaManager,
   fetchCafeDurgaRestaurant,
   fetchMenuCategories,
   fetchMenuItems,
@@ -21,14 +20,15 @@ import {
   fetchRestaurantOrders,
   fetchRestaurantReviews,
   managerUpdateMenuItem,
+  ownerAssignManager,
   subscribeToRestaurantOrders,
-  toggleCafeDurgaManagerStatus,
+  updateManagerMember,
   updateOrderWorkflow,
 } from '../lib/dataService.ts';
 import {
   dashboardRouteForRole,
+  EMAIL_REGEX,
   hasActiveCafeDurgaMembership,
-  validateManagerCreationInput,
 } from '../lib/authRouting.ts';
 import {
   CAFE_DURGA_DISPLAY_NAME,
@@ -85,11 +85,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
   const [editDesc, setEditDesc] = useState<string>('');
   const [editPrice, setEditPrice] = useState<string>('');
 
-  // Team creation (only when can_manage_managers === true)
+  // Team assignment (only when can_manage_managers === true)
   const [newMgrName, setNewMgrName] = useState<string>('');
-  const [newMgrUsername, setNewMgrUsername] = useState<string>('');
-  const [newMgrPassword, setNewMgrPassword] = useState<string>('');
-  const [newMgrConfirmPassword, setNewMgrConfirmPassword] = useState<string>('');
+  const [newMgrEmail, setNewMgrEmail] = useState<string>('');
   const [newMgrPhone, setNewMgrPhone] = useState<string>('');
 
   const showToast = useCallback((type: 'ok' | 'err', text: string) => {
@@ -284,35 +282,32 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
   const handleAddPeerManager = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!restaurant || !permissions.can_manage_managers) return;
-    const validation = validateManagerCreationInput({
-      fullName: newMgrName,
-      username: newMgrUsername,
-      password: newMgrPassword,
-      confirmPassword: newMgrConfirmPassword,
-    });
-    if (!validation.ok) {
-      showToast('err', validation.error);
+    const cleanEmail = newMgrEmail.trim().toLowerCase();
+    if (!EMAIL_REGEX.test(cleanEmail)) {
+      showToast('err', 'Please enter a valid Supabase Auth email address.');
+      return;
+    }
+    if (newMgrName.trim().length < 2) {
+      showToast('err', 'Manager full name must be at least 2 characters.');
       return;
     }
     try {
-      await createCafeDurgaManager({
-        fullName: newMgrName,
-        username: validation.username,
-        password: newMgrPassword,
-        confirmPassword: newMgrConfirmPassword,
-        phone: newMgrPhone,
+      await ownerAssignManager({
+        restaurantId: restaurant.id,
+        email: cleanEmail,
+        displayName: newMgrName,
+        contactPhone: newMgrPhone,
         permissions: { ...DEFAULT_MANAGER_PERMISSIONS },
+        isActive: true,
       });
       const fresh = await fetchRestaurantManagers(restaurant.id);
       setManagers(fresh);
       setNewMgrName('');
-      setNewMgrUsername('');
-      setNewMgrPassword('');
-      setNewMgrConfirmPassword('');
+      setNewMgrEmail('');
       setNewMgrPhone('');
-      showToast('ok', `Team manager @${validation.username} added.`);
+      showToast('ok', `Team manager ${cleanEmail} assigned.`);
     } catch (err) {
-      showToast('err', err instanceof Error ? err.message : 'Unable to add manager.');
+      showToast('err', err instanceof Error ? err.message : 'Unable to assign manager.');
     }
   };
 
@@ -337,7 +332,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
       <div className="min-h-screen bg-[#FAF9F6] flex flex-col items-center justify-center p-6 text-center space-y-4">
         <h1 className="font-display text-2xl font-bold text-[#2E1638]">Manager Sign-In Required</h1>
         <p className="text-sm text-stone-600 max-w-md">
-          Sign in with your {CAFE_DURGA_DISPLAY_NAME} manager username and password.
+          Sign in with your {CAFE_DURGA_DISPLAY_NAME} manager email and password.
         </p>
         <button
           type="button"
@@ -949,11 +944,30 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
             {/* TEAM TAB (Permission-Gated) */}
             {tab === 'team' && permissions.can_manage_managers && (
               <div className="space-y-6">
-                <h1 className="font-display text-3xl font-bold text-[#2E1638]">Team Managers</h1>
+                <div>
+                  <h1 className="font-display text-3xl font-bold text-[#2E1638]">Team Managers</h1>
+                  <p className="text-xs text-stone-600 mt-1">
+                    Assign an existing Supabase Auth user by email to join the Café Durga floor
+                    team.
+                  </p>
+                </div>
                 <form
                   onSubmit={handleAddPeerManager}
-                  className="bg-white border border-stone-200 rounded-2xl p-5 grid grid-cols-1 md:grid-cols-5 gap-3 items-end"
+                  className="bg-white border border-stone-200 rounded-2xl p-5 grid grid-cols-1 md:grid-cols-3 gap-3 items-end"
                 >
+                  <div>
+                    <label className="block text-xs font-medium text-stone-600 mb-1">
+                      Supabase Auth Email *
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={newMgrEmail}
+                      onChange={(e) => setNewMgrEmail(e.target.value)}
+                      placeholder="manager@cafedurga.in"
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm"
+                    />
+                  </div>
                   <div>
                     <label className="block text-xs font-medium text-stone-600 mb-1">
                       Full Name *
@@ -964,48 +978,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
                       minLength={2}
                       value={newMgrName}
                       onChange={(e) => setNewMgrName(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-stone-600 mb-1">
-                      Unique Username *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      autoCapitalize="none"
-                      value={newMgrUsername}
-                      onChange={(e) => setNewMgrUsername(e.target.value)}
-                      placeholder="e.g., rohan.desk"
-                      className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-stone-600 mb-1">
-                      Password *
-                    </label>
-                    <input
-                      type="password"
-                      required
-                      minLength={8}
-                      value={newMgrPassword}
-                      onChange={(e) => setNewMgrPassword(e.target.value)}
-                      placeholder="Min. 8 chars"
-                      className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-stone-600 mb-1">
-                      Confirm Password *
-                    </label>
-                    <input
-                      type="password"
-                      required
-                      minLength={8}
-                      value={newMgrConfirmPassword}
-                      onChange={(e) => setNewMgrConfirmPassword(e.target.value)}
-                      placeholder="Re-enter password"
                       className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm"
                     />
                   </div>
@@ -1021,7 +993,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
                       type="submit"
                       className="px-4 py-2 rounded-lg bg-[#15803D] text-white text-xs font-semibold shrink-0"
                     >
-                      Add
+                      Assign
                     </button>
                   </div>
                 </form>
@@ -1035,18 +1007,13 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
                           <p className="font-semibold text-sm text-stone-900">
                             {m.display_name || m.profile?.full_name}
                           </p>
-                          <p className="text-xs text-stone-500 font-mono">
-                            {m.profile?.username ? `@${m.profile.username}` : m.profile?.email}
-                          </p>
+                          <p className="text-xs text-stone-500">{m.profile?.email}</p>
                         </div>
                         <button
                           type="button"
                           disabled={m.user_id === profile.id}
                           onClick={() =>
-                            void toggleCafeDurgaManagerStatus({
-                              memberId: m.id,
-                              isActive: !m.is_active,
-                            })
+                            void updateManagerMember(m.id, { is_active: !m.is_active })
                               .then((updated) =>
                                 setManagers((prev) =>
                                   prev.map((row) => (row.id === updated.id ? updated : row))
