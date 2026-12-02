@@ -1,12 +1,21 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import type { Session, User } from '@supabase/supabase-js';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import type { Session, SupabaseClient, User } from '@supabase/supabase-js';
 import {
-  isSchemaNotInitializedError,
-  isSupabaseConfigured,
-  requireSupabase,
-  supabase,
-} from '../lib/supabase.ts';
+  classifyAuthSignInError,
+  fetchAndValidateIdentity,
+  resolveDashboardRoute,
+  type DashboardRoute,
+  type IdentityError,
+  type IdentityQueryClient,
+} from '../lib/authRouting.ts';
+import { isSupabaseConfigured, requireSupabase, supabase } from '../lib/supabase.ts';
 import type { Profile, RestaurantMember } from '../types.ts';
+
+export interface SignInResult {
+  profile: Profile;
+  memberships: RestaurantMember[];
+  route: DashboardRoute;
+}
 
 interface AuthContextValue {
   session: Session | null;
@@ -16,10 +25,9 @@ interface AuthContextValue {
   loading: boolean;
   isConfigured: boolean;
   schemaNeedsMigration: boolean;
-  signIn: (email: string, password: string) => Promise<{
-    profile: Profile | null;
-    memberships: RestaurantMember[];
-  }>;
+  authError: IdentityError | null;
+  clearAuthError: () => void;
+  signIn: (email: string, password: string) => Promise<SignInResult>;
   sendPasswordReset: (email: string) => Promise<void>;
   updatePassword: (newPassword: string) => Promise<void>;
   refreshProfile: () => Promise<void>;
@@ -28,36 +36,24 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-async function loadIdentity(userId: string): Promise<{
-  profile: Profile | null;
-  memberships: RestaurantMember[];
-  schemaMissing: boolean;
-}> {
-  if (!supabase) return { profile: null, memberships: [], schemaMissing: false };
-
-  const { data: profData, error: profErr } = await supabase
-    .from('profiles')
-    .select('*')
-    .eq('id', userId)
-    .maybeSingle();
-
-  if (profErr) {
-    if (isSchemaNotInitializedError(profErr)) {
-      return { profile: null, memberships: [], schemaMissing: true };
-    }
-    return { profile: null, memberships: [], schemaMissing: false };
-  }
-
-  const { data: memData } = await supabase
-    .from('restaurant_members')
-    .select('*, restaurant:restaurants(id, name, branch_name, slug)')
-    .eq('user_id', userId)
-    .eq('is_active', true);
-
+function createSupabaseIdentityClient(client: SupabaseClient): IdentityQueryClient {
   return {
-    profile: (profData as Profile | null) ?? null,
-    memberships: (memData as RestaurantMember[] | null) ?? [],
-    schemaMissing: false,
+    async fetchProfileById(userId: string) {
+      const { data, error } = await client
+        .from('profiles')
+        .select('*')
+        .eq('id', userId)
+        .maybeSingle();
+      return { data: (data as Profile | null) ?? null, error };
+    },
+    async fetchActiveMemberships(userId: string) {
+      const { data, error } = await client
+        .from('restaurant_members')
+        .select('*, restaurant:restaurants(id, name, branch_name, slug)')
+        .eq('user_id', userId)
+        .eq('is_active', true);
+      return { data: (data as RestaurantMember[] | null) ?? null, error };
+    },
   };
 }
 
@@ -67,33 +63,93 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [profile, setProfile] = useState<Profile | null>(null);
   const [memberships, setMemberships] = useState<RestaurantMember[]>([]);
   const [schemaNeedsMigration, setSchemaNeedsMigration] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<IdentityError | null>(null);
   const [loading, setLoading] = useState<boolean>(isSupabaseConfigured);
 
-  const syncSession = useCallback(async (nextSession: Session | null) => {
-    if (nextSession?.user) {
-      const idData = await loadIdentity(nextSession.user.id);
-      setSchemaNeedsMigration(idData.schemaMissing);
-      if (idData.profile && idData.profile.account_status !== 'active') {
-        if (supabase) await supabase.auth.signOut();
-        setSession(null);
-        setUser(null);
-        setProfile(null);
-        setMemberships([]);
+  // Monotonic sequence counter prevents stale async callbacks from overwriting newer auth state.
+  const syncSeqRef = useRef<number>(0);
+  const signingInRef = useRef<boolean>(false);
+  const scheduledTimerRef = useRef<number | null>(null);
+
+  const clearScheduledSync = useCallback(() => {
+    if (scheduledTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(scheduledTimerRef.current);
+      scheduledTimerRef.current = null;
+    }
+  }, []);
+
+  const clearIdentityState = useCallback((preserveError = false) => {
+    setSession(null);
+    setUser(null);
+    setProfile(null);
+    setMemberships([]);
+    if (!preserveError) {
+      setAuthError(null);
+      setSchemaNeedsMigration(false);
+    }
+  }, []);
+
+  const syncSession = useCallback(
+    async (nextSession: Session | null) => {
+      const seq = ++syncSeqRef.current;
+
+      if (!nextSession?.user || !supabase) {
+        clearIdentityState(false);
         setLoading(false);
         return;
       }
-      setSession(nextSession);
-      setUser(nextSession.user);
-      setProfile(idData.profile);
-      setMemberships(idData.memberships);
-    } else {
-      setSession(null);
-      setUser(null);
-      setProfile(null);
-      setMemberships([]);
-    }
-    setLoading(false);
-  }, []);
+
+      try {
+        const idClient = createSupabaseIdentityClient(supabase);
+        const result = await fetchAndValidateIdentity(idClient, {
+          id: nextSession.user.id,
+          email: nextSession.user.email,
+        });
+
+        if (seq !== syncSeqRef.current) return;
+
+        setSchemaNeedsMigration(result.schemaMissing);
+
+        if (!result.ok || !result.profile) {
+          if (result.error?.code === 'inactive_account') {
+            await supabase.auth.signOut().catch(() => {});
+          }
+          if (seq !== syncSeqRef.current) return;
+          clearIdentityState(true);
+          setAuthError(result.error);
+          return;
+        }
+
+        const routeRes = resolveDashboardRoute(result.profile, result.memberships);
+        if (!routeRes.ok) {
+          clearIdentityState(true);
+          setAuthError(routeRes.error);
+          return;
+        }
+
+        setSession(nextSession);
+        setUser(nextSession.user);
+        setProfile(result.profile);
+        setMemberships(result.memberships);
+        setAuthError(null);
+      } catch (err) {
+        if (seq !== syncSeqRef.current) return;
+        clearIdentityState(true);
+        setAuthError({
+          code: 'unknown_error',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Unexpected error while synchronizing user profile.',
+        });
+      } finally {
+        if (seq === syncSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [clearIdentityState]
+  );
 
   useEffect(() => {
     if (!supabase) {
@@ -104,57 +160,147 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     supabase.auth
       .getSession()
-      .then(({ data }) => {
-        if (mounted) void syncSession(data.session ?? null);
+      .then(({ data, error }) => {
+        if (!mounted) return;
+        if (error) {
+          setAuthError(classifyAuthSignInError(error));
+          setLoading(false);
+          return;
+        }
+        void syncSession(data.session ?? null);
       })
-      .catch(() => {
-        if (mounted) setLoading(false);
+      .catch((err) => {
+        if (!mounted) return;
+        setAuthError({
+          code: 'unknown_error',
+          message: err instanceof Error ? err.message : 'Unable to check current session.',
+        });
+        setLoading(false);
       });
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      if (mounted) void syncSession(nextSession);
+    // Defer async Supabase DB queries outside the onAuthStateChange callback via setTimeout(0)
+    // to prevent Supabase JS v2 auth storage lock deadlocks.
+    const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (!mounted) return;
+
+      if (event === 'SIGNED_OUT') {
+        clearScheduledSync();
+        syncSeqRef.current += 1;
+        clearIdentityState(false);
+        setLoading(false);
+        return;
+      }
+
+      if (signingInRef.current) {
+        return;
+      }
+
+      clearScheduledSync();
+      if (typeof window !== 'undefined') {
+        scheduledTimerRef.current = window.setTimeout(() => {
+          scheduledTimerRef.current = null;
+          if (mounted && !signingInRef.current) {
+            void syncSession(nextSession);
+          }
+        }, 0);
+      } else {
+        void syncSession(nextSession);
+      }
     });
 
     return () => {
       mounted = false;
+      clearScheduledSync();
       listener.subscription.unsubscribe();
     };
-  }, [syncSession]);
+  }, [syncSession, clearIdentityState, clearScheduledSync]);
 
-  const signIn = useCallback(async (email: string, password: string) => {
-    const client = requireSupabase();
-    const { data, error } = await client.auth.signInWithPassword({
-      email: email.trim().toLowerCase(),
-      password,
-    });
-    if (error) {
-      throw new Error(error.message || 'Invalid email or password.');
-    }
+  const signIn = useCallback(
+    async (email: string, password: string): Promise<SignInResult> => {
+      if (!isSupabaseConfigured) {
+        const envErr: IdentityError = {
+          code: 'missing_env',
+          message:
+            'Supabase environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY) are missing.',
+        };
+        setAuthError(envErr);
+        throw new Error(envErr.message);
+      }
 
-    const idData = data.user
-      ? await loadIdentity(data.user.id)
-      : { profile: null, memberships: [], schemaMissing: false };
-    setSchemaNeedsMigration(idData.schemaMissing);
+      const client = requireSupabase();
+      clearScheduledSync();
+      signingInRef.current = true;
+      const seq = ++syncSeqRef.current;
+      setAuthError(null);
 
-    if (idData.schemaMissing) {
-      throw new Error(
-        'Signed in, but the Café Durga database migrations have not been executed yet. Run 001 through 004 in your Supabase SQL Editor first.'
-      );
-    }
+      try {
+        const { data, error } = await client.auth.signInWithPassword({
+          email: email.trim().toLowerCase(),
+          password,
+        });
 
-    if (idData.profile && idData.profile.account_status !== 'active') {
-      await client.auth.signOut();
-      throw new Error(
-        `Your account is currently ${idData.profile.account_status}. Please contact the restaurant owner or administrator.`
-      );
-    }
+        if (error) {
+          const classified = classifyAuthSignInError(error);
+          setAuthError(classified);
+          throw new Error(classified.message);
+        }
 
-    setSession(data.session ?? null);
-    setUser(data.user ?? null);
-    setProfile(idData.profile);
-    setMemberships(idData.memberships);
-    return { profile: idData.profile, memberships: idData.memberships };
-  }, []);
+        if (!data.user || !data.session) {
+          const noSessionErr: IdentityError = {
+            code: 'unknown_error',
+            message: 'Supabase Authentication did not return an active user session.',
+          };
+          setAuthError(noSessionErr);
+          throw new Error(noSessionErr.message);
+        }
+
+        const idClient = createSupabaseIdentityClient(client);
+        const result = await fetchAndValidateIdentity(idClient, {
+          id: data.user.id,
+          email: data.user.email,
+        });
+
+        setSchemaNeedsMigration(result.schemaMissing);
+
+        if (!result.ok || !result.profile) {
+          await client.auth.signOut().catch(() => {});
+          clearIdentityState(true);
+          const errObj: IdentityError = result.error ?? {
+            code: 'missing_profile',
+            message: 'Authenticated user does not have a valid public.profiles row.',
+          };
+          setAuthError(errObj);
+          throw new Error(errObj.message);
+        }
+
+        const routeRes = resolveDashboardRoute(result.profile, result.memberships);
+        if (!routeRes.ok) {
+          await client.auth.signOut().catch(() => {});
+          clearIdentityState(true);
+          setAuthError(routeRes.error);
+          throw new Error(routeRes.error.message);
+        }
+
+        if (seq === syncSeqRef.current) {
+          setSession(data.session);
+          setUser(data.user);
+          setProfile(result.profile);
+          setMemberships(result.memberships);
+          setAuthError(null);
+          setLoading(false);
+        }
+
+        return {
+          profile: result.profile,
+          memberships: result.memberships,
+          route: routeRes.route,
+        };
+      } finally {
+        signingInRef.current = false;
+      }
+    },
+    [clearIdentityState, clearScheduledSync]
+  );
 
   const sendPasswordReset = useCallback(async (email: string) => {
     const client = requireSupabase();
@@ -171,20 +317,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const refreshProfile = useCallback(async () => {
-    if (!user) return;
-    const idData = await loadIdentity(user.id);
-    setSchemaNeedsMigration(idData.schemaMissing);
-    setProfile(idData.profile);
-    setMemberships(idData.memberships);
-  }, [user]);
+    if (!user || !supabase) return;
+    const idClient = createSupabaseIdentityClient(supabase);
+    const result = await fetchAndValidateIdentity(idClient, {
+      id: user.id,
+      email: user.email,
+    });
+    setSchemaNeedsMigration(result.schemaMissing);
+    if (!result.ok || !result.profile) {
+      setAuthError(result.error);
+      if (result.error?.code === 'inactive_account') {
+        await supabase.auth.signOut().catch(() => {});
+        clearIdentityState(true);
+      }
+      return;
+    }
+    setProfile(result.profile);
+    setMemberships(result.memberships);
+    setAuthError(null);
+  }, [user, clearIdentityState]);
 
   const signOut = useCallback(async () => {
+    clearScheduledSync();
+    syncSeqRef.current += 1;
     if (supabase) await supabase.auth.signOut();
-    setSession(null);
-    setUser(null);
-    setProfile(null);
-    setMemberships([]);
-    setSchemaNeedsMigration(false);
+    clearIdentityState(false);
+    setLoading(false);
+  }, [clearIdentityState, clearScheduledSync]);
+
+  const clearAuthError = useCallback(() => {
+    setAuthError(null);
   }, []);
 
   return (
@@ -197,6 +359,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         loading,
         isConfigured: isSupabaseConfigured,
         schemaNeedsMigration,
+        authError,
+        clearAuthError,
         signIn,
         sendPasswordReset,
         updatePassword,

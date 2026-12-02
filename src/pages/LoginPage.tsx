@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, KeyRound, Lock, Mail } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
+import { resolveDashboardRoute } from '../lib/authRouting.ts';
 import { BrandMark } from '../components/BrandMark.tsx';
 import { SetupBanner } from '../components/SetupBanner.tsx';
 
@@ -15,6 +16,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
     loading,
     isConfigured,
     schemaNeedsMigration,
+    authError,
+    clearAuthError,
     signIn,
     sendPasswordReset,
   } = useAuth();
@@ -26,27 +29,23 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
-  const routeForRole = (
-    role: string | undefined,
-    mems: Array<{ member_role: string; is_active: boolean }>
-  ) => {
-    if (role === 'super_admin') return '/admin';
-    if (role === 'owner' || mems.some((m) => m.member_role === 'owner' && m.is_active)) {
-      return '/owner';
-    }
-    return '/manager';
-  };
-
   useEffect(() => {
-    if (!loading && profile) {
-      onNavigate(routeForRole(profile.role, memberships));
+    if (loading || !profile) return;
+    const resolution = resolveDashboardRoute(profile, memberships);
+    if (resolution.ok) {
+      onNavigate(resolution.route);
+    } else {
+      setErrorMsg(resolution.error.message);
     }
   }, [loading, profile, memberships, onNavigate]);
+
+  const visibleError = errorMsg ?? authError?.message ?? null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setInfoMsg(null);
+    clearAuthError();
     setSubmitting(true);
     try {
       if (mode === 'reset') {
@@ -55,7 +54,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
         setMode('signin');
       } else {
         const res = await signIn(email, password);
-        onNavigate(routeForRole(res.profile?.role, res.memberships));
+        const resolution = resolveDashboardRoute(res.profile, res.memberships);
+        if (!resolution.ok) {
+          setErrorMsg(resolution.error.message);
+          return;
+        }
+        onNavigate(resolution.route);
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to sign in.');
@@ -140,6 +144,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
                       setMode('reset');
                       setErrorMsg(null);
                       setInfoMsg(null);
+                      clearAuthError();
                     }}
                     className="text-xs font-medium text-[#15803D] hover:underline"
                   >
@@ -162,12 +167,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
               </div>
             )}
 
-            {errorMsg && (
+            {visibleError && (
               <div
                 role="alert"
-                className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800"
+                className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 leading-relaxed"
               >
-                {errorMsg}
+                {visibleError}
               </div>
             )}
 
@@ -198,6 +203,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
                 onClick={() => {
                   setMode('signin');
                   setErrorMsg(null);
+                  clearAuthError();
                 }}
                 className="w-full text-center text-xs font-medium text-stone-600 hover:text-stone-900 pt-1"
               >
