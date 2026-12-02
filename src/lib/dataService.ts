@@ -1,6 +1,5 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import {
-  createEphemeralAuthClient,
   isSchemaNotInitializedError,
   requireSupabase,
   supabase,
@@ -33,13 +32,124 @@ function normalizeError(error: { message?: string; code?: string } | null, fallb
   if (!error) return new Error(fallback);
   if (isSchemaNotInitializedError(error)) {
     return new Error(
-      'Database tables are not set up yet. Run 001_cafe_durga_schema.sql through 004_cafe_durga_seed.sql in your Supabase SQL Editor, then refresh.'
+      'Database tables are not set up yet. Run 001_cafe_durga_schema.sql through 005_single_restaurant_cafe_durga.sql in your Supabase SQL Editor, then refresh.'
     );
   }
   if (error.code === '23505') {
     return new Error('A record with that unique value already exists.');
   }
   return new Error(error.message || fallback);
+}
+
+/**
+ * Extracts structured `{ error: string }` payloads returned by Supabase Edge Functions
+ * (including non-2xx responses where supabase-js wraps the Response on `error.context`).
+ */
+export async function extractEdgeFunctionError(
+  error: unknown,
+  fallback: string
+): Promise<string> {
+  if (error && typeof error === 'object') {
+    const errObj = error as { message?: string; context?: Response };
+    if (errObj.context && typeof errObj.context.json === 'function') {
+      try {
+        const cloned =
+          typeof errObj.context.clone === 'function' ? errObj.context.clone() : errObj.context;
+        const parsed = (await cloned.json()) as { error?: string; message?: string };
+        if (parsed?.error) return parsed.error;
+        if (parsed?.message) return parsed.message;
+      } catch {
+        // Ignore JSON parse failures on non-JSON responses
+      }
+    }
+    if (errObj.message) {
+      if (errObj.message.toLowerCase().includes('failed to send a request to the edge function')) {
+        return 'Required Supabase Edge Function is not deployed yet. Deploy the Café Durga Edge Functions (register-cafe-durga-owner, manage-cafe-durga-manager, manager-username-login) and retry.';
+      }
+      return errObj.message;
+    }
+  }
+  return fallback;
+}
+
+// ============================================================================
+// SINGLE-RESTAURANT OWNER REGISTRATION & MANAGER AUTH HELPERS
+// ============================================================================
+
+export async function checkCafeDurgaOwnerExists(): Promise<boolean> {
+  const client = requireSupabase();
+  const { data, error } = await client.rpc('cafe_durga_owner_exists');
+  if (error) {
+    throw normalizeError(
+      error,
+      'Unable to check Café Durga owner status. Ensure migration 005_single_restaurant_cafe_durga.sql has been applied.'
+    );
+  }
+  return Boolean(data);
+}
+
+export async function registerCafeDurgaOwner(params: {
+  fullName: string;
+  email: string;
+  phone: string;
+  password: string;
+  confirmPassword: string;
+}): Promise<{ ok: true }> {
+  const client = requireSupabase();
+  const { data, error } = await client.functions.invoke('register-cafe-durga-owner', {
+    body: {
+      fullName: params.fullName.trim(),
+      email: params.email.trim().toLowerCase(),
+      phone: params.phone.trim(),
+      password: params.password,
+      confirmPassword: params.confirmPassword,
+    },
+  });
+
+  if (error) {
+    throw new Error(await extractEdgeFunctionError(error, 'Unable to register owner account.'));
+  }
+
+  const payload = data as { ok?: boolean; error?: string } | null;
+  if (!payload?.ok) {
+    throw new Error(payload?.error || 'Unable to register owner account.');
+  }
+  return { ok: true };
+}
+
+export async function invokeManagerUsernameLogin(params: {
+  username: string;
+  password: string;
+}): Promise<{ access_token: string; refresh_token: string }> {
+  const client = requireSupabase();
+  const { data, error } = await client.functions.invoke('manager-username-login', {
+    body: {
+      username: params.username.trim().toLowerCase(),
+      password: params.password,
+    },
+  });
+
+  if (error) {
+    throw new Error(
+      await extractEdgeFunctionError(error, 'Invalid manager username or password.')
+    );
+  }
+
+  const payload = data as {
+    ok?: boolean;
+    access_token?: string;
+    refresh_token?: string;
+    error?: string;
+  } | null;
+
+  if (!payload?.ok || !payload.access_token || !payload.refresh_token) {
+    throw new Error(payload?.error || 'Invalid manager username or password.');
+  }
+
+  return {
+    access_token: payload.access_token,
+    refresh_token: payload.refresh_token,
+  };
 }
 
 // ============================================================================
@@ -178,25 +288,32 @@ async function broadcastOrderStatusUpdate(trackingToken: string): Promise<void> 
 // OWNER & MANAGER SCOPED OPERATIONS (Enforced by RLS & Trusted RPCs)
 // ============================================================================
 
-export async function fetchAccessibleRestaurants(): Promise<Restaurant[]> {
+export async function fetchCafeDurgaRestaurant(): Promise<Restaurant | null> {
   const client = requireSupabase();
   const { data, error } = await client
     .from('restaurants')
     .select('*, subscription:subscriptions(*)')
-    .order('created_at', { ascending: true });
+    .eq('slug', CAFE_DURGA_SLUG)
+    .maybeSingle();
 
-  if (error) throw normalizeError(error, 'Failed to load restaurant workspace.');
+  if (error) throw normalizeError(error, 'Failed to load Café Durga workspace.');
+  if (!data) return null;
 
-  return (data ?? []).map((row: Record<string, unknown>) => {
-    const rawSub = row.subscription;
-    const subscription = Array.isArray(rawSub)
-      ? ((rawSub[0] as Subscription | undefined) ?? null)
-      : ((rawSub as Subscription | null) ?? null);
-    return {
-      ...(row as unknown as Restaurant),
-      subscription,
-    };
-  });
+  const row = data as Record<string, unknown>;
+  const rawSub = row.subscription;
+  const subscription = Array.isArray(rawSub)
+    ? ((rawSub[0] as Subscription | undefined) ?? null)
+    : ((rawSub as Subscription | null) ?? null);
+
+  return {
+    ...(row as unknown as Restaurant),
+    subscription,
+  };
+}
+
+export async function fetchAccessibleRestaurants(): Promise<Restaurant[]> {
+  const cafeDurga = await fetchCafeDurgaRestaurant();
+  return cafeDurga ? [cafeDurga] : [];
 }
 
 export async function fetchRestaurantSettings(
@@ -591,57 +708,92 @@ export async function fetchRestaurantManagers(restaurantId: string): Promise<Res
   const client = requireSupabase();
   const { data, error } = await client
     .from('restaurant_members')
-    .select('*, profile:profiles(id, full_name, email, phone, role, account_status)')
+    .select('*, profile:profiles(id, full_name, email, username, phone, role, account_status)')
     .eq('restaurant_id', restaurantId)
     .order('created_at', { ascending: true });
   if (error) throw normalizeError(error, 'Failed to load restaurant managers.');
   return (data ?? []) as RestaurantMember[];
 }
 
-export async function createOrAssignManager(params: {
-  restaurantId: string;
-  email: string;
-  password?: string;
-  displayName: string;
-  contactPhone: string;
+export async function createCafeDurgaManager(params: {
+  fullName: string;
+  username: string;
+  password: string;
+  confirmPassword: string;
+  phone?: string;
   permissions: ManagerPermissions;
-  isActive: boolean;
 }): Promise<RestaurantMember> {
-  const cleanEmail = params.email.trim().toLowerCase();
-
-  // If password is supplied, provision Supabase Auth credentials via ephemeral non-persisting client
-  // so the Owner's current session stays intact and password is never stored in plain text.
-  if (params.password && params.password.length >= 6) {
-    const ephemeral = createEphemeralAuthClient();
-    const { error: signUpErr } = await ephemeral.auth.signUp({
-      email: cleanEmail,
+  const client = requireSupabase();
+  const { data, error } = await client.functions.invoke('manage-cafe-durga-manager', {
+    body: {
+      action: 'create',
+      fullName: params.fullName.trim(),
+      username: params.username.trim().toLowerCase(),
       password: params.password,
-      options: {
-        data: {
-          full_name: params.displayName.trim(),
-          phone: params.contactPhone.trim(),
-        },
-      },
-    });
-    // Ignore "User already registered" so Owner can link existing accounts cleanly
-    if (signUpErr && !signUpErr.message.toLowerCase().includes('already registered')) {
-      throw new Error(signUpErr.message);
-    }
-    // Brief wait for handle_new_user trigger to commit profile row
-    await new Promise((r) => setTimeout(r, 400));
+      confirmPassword: params.confirmPassword,
+      phone: (params.phone ?? '').trim(),
+      permissions: params.permissions,
+    },
+  });
+
+  if (error) {
+    throw new Error(await extractEdgeFunctionError(error, 'Unable to create manager account.'));
   }
 
+  const payload = data as { ok?: boolean; member?: RestaurantMember; error?: string } | null;
+  if (!payload?.ok || !payload.member) {
+    throw new Error(payload?.error || 'Unable to create manager account.');
+  }
+  return payload.member;
+}
+
+export async function resetCafeDurgaManagerPassword(params: {
+  memberId: string;
+  newPassword: string;
+  confirmPassword: string;
+}): Promise<void> {
   const client = requireSupabase();
-  const { data, error } = await client.rpc('owner_assign_manager', {
-    p_restaurant_id: params.restaurantId,
-    p_email: cleanEmail,
-    p_display_name: params.displayName.trim(),
-    p_contact_phone: params.contactPhone.trim(),
-    p_permissions: params.permissions,
-    p_is_active: params.isActive,
+  const { data, error } = await client.functions.invoke('manage-cafe-durga-manager', {
+    body: {
+      action: 'reset_password',
+      memberId: params.memberId,
+      newPassword: params.newPassword,
+      confirmPassword: params.confirmPassword,
+    },
   });
-  if (error || !data) throw normalizeError(error, 'Failed to save manager.');
-  return data as RestaurantMember;
+
+  if (error) {
+    throw new Error(await extractEdgeFunctionError(error, 'Unable to reset manager password.'));
+  }
+
+  const payload = data as { ok?: boolean; error?: string } | null;
+  if (!payload?.ok) {
+    throw new Error(payload?.error || 'Unable to reset manager password.');
+  }
+}
+
+export async function toggleCafeDurgaManagerStatus(params: {
+  memberId: string;
+  isActive: boolean;
+}): Promise<RestaurantMember> {
+  const client = requireSupabase();
+  const { data, error } = await client.functions.invoke('manage-cafe-durga-manager', {
+    body: {
+      action: 'toggle_status',
+      memberId: params.memberId,
+      isActive: params.isActive,
+    },
+  });
+
+  if (error) {
+    throw new Error(await extractEdgeFunctionError(error, 'Unable to update manager status.'));
+  }
+
+  const payload = data as { ok?: boolean; member?: RestaurantMember; error?: string } | null;
+  if (!payload?.ok || !payload.member) {
+    throw new Error(payload?.error || 'Unable to update manager status.');
+  }
+  return payload.member;
 }
 
 export async function updateManagerMember(
@@ -658,7 +810,7 @@ export async function updateManagerMember(
     .from('restaurant_members')
     .update(updates)
     .eq('id', memberId)
-    .select('*, profile:profiles(id, full_name, email, phone, role, account_status)')
+    .select('*, profile:profiles(id, full_name, email, username, phone, role, account_status)')
     .single();
   if (error || !data) throw normalizeError(error, 'Failed to update manager settings.');
   return data as RestaurantMember;

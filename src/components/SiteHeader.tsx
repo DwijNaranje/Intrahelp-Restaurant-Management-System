@@ -135,7 +135,7 @@ export const SiteHeader: React.FC<SiteHeaderProps> = ({
             { label: 'Cart & Checkout', to: '/cart' },
             { label: 'My Orders', to: '/order-history' },
             { label: 'Customer Reviews', to: '/reviews' },
-            { label: 'Staff Login', to: '/login' },
+            { label: 'Staff Access', to: '/login' },
           ].map((item) => (
             <button
               key={item.to}

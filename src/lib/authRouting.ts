@@ -1,9 +1,18 @@
 import { isSchemaNotInitializedError } from './supabase.ts';
-import type { Profile, RestaurantMember, UserRole } from '../types.ts';
+import {
+  CAFE_DURGA_SLUG,
+  type Profile,
+  type RestaurantMember,
+  type UserRole,
+} from '../types.ts';
 
 export const VALID_PROFILE_ROLES: readonly UserRole[] = ['super_admin', 'owner', 'manager'];
 
 export type DashboardRoute = '/admin' | '/owner' | '/manager';
+export type RoleLoginRoute = '/admin_login' | '/owner-login' | '/manager_login';
+
+export const MANAGER_USERNAME_REGEX = /^[a-z0-9][a-z0-9._-]{2,31}$/;
+export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export type IdentityErrorCode =
   | 'missing_env'
@@ -14,7 +23,9 @@ export type IdentityErrorCode =
   | 'uuid_mismatch'
   | 'email_mismatch'
   | 'invalid_role'
+  | 'wrong_portal'
   | 'inactive_account'
+  | 'inactive_membership'
   | 'membership_error'
   | 'unknown_error';
 
@@ -65,6 +76,213 @@ export function isValidProfileRole(role: unknown): role is UserRole {
   return typeof role === 'string' && (VALID_PROFILE_ROLES as readonly string[]).includes(role);
 }
 
+export function loginRouteForRole(role: UserRole | null | undefined): RoleLoginRoute {
+  if (role === 'super_admin') return '/admin_login';
+  if (role === 'owner') return '/owner-login';
+  return '/manager_login';
+}
+
+export function dashboardRouteForRole(role: UserRole): DashboardRoute {
+  if (role === 'super_admin') return '/admin';
+  if (role === 'owner') return '/owner';
+  return '/manager';
+}
+
+export function normalizeUsername(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+export function validateUsername(raw: string): { ok: true; username: string } | { ok: false; error: string } {
+  const username = normalizeUsername(raw);
+  if (!username) {
+    return { ok: false, error: 'Manager username is required.' };
+  }
+  if (!MANAGER_USERNAME_REGEX.test(username)) {
+    return {
+      ok: false,
+      error:
+        'Username must be 3–32 characters using lowercase letters, numbers, dots, underscores, or hyphens (starting with a letter or number).',
+    };
+  }
+  return { ok: true, username };
+}
+
+export function validateOwnerRegistrationInput(input: {
+  fullName: string;
+  email: string;
+  phone: string;
+  password: string;
+  confirmPassword: string;
+}): { ok: true } | { ok: false; error: string } {
+  if (input.fullName.trim().length < 2) {
+    return { ok: false, error: 'Please enter the owner full name (at least 2 characters).' };
+  }
+  if (!EMAIL_REGEX.test(input.email.trim().toLowerCase())) {
+    return { ok: false, error: 'Please enter a valid email address.' };
+  }
+  const phoneDigits = input.phone.replace(/\D/g, '');
+  if (phoneDigits.length < 10 || phoneDigits.length > 15) {
+    return { ok: false, error: 'Please enter a valid 10-digit phone number.' };
+  }
+  if (input.password.length < 8) {
+    return { ok: false, error: 'Password must be at least 8 characters long.' };
+  }
+  if (input.password !== input.confirmPassword) {
+    return { ok: false, error: 'Password and confirm password do not match.' };
+  }
+  return { ok: true };
+}
+
+export function validateManagerCreationInput(input: {
+  fullName: string;
+  username: string;
+  password: string;
+  confirmPassword: string;
+}): { ok: true; username: string } | { ok: false; error: string } {
+  if (input.fullName.trim().length < 2) {
+    return { ok: false, error: 'Manager full name must be at least 2 characters.' };
+  }
+  const usernameRes = validateUsername(input.username);
+  if (!usernameRes.ok) return usernameRes;
+  if (input.password.length < 8) {
+    return { ok: false, error: 'Manager password must be at least 8 characters long.' };
+  }
+  if (input.password !== input.confirmPassword) {
+    return { ok: false, error: 'Manager password and confirm password do not match.' };
+  }
+  return { ok: true, username: usernameRes.username };
+}
+
+export function hasActiveCafeDurgaMembership(
+  memberships: RestaurantMember[],
+  requiredMemberRole?: 'owner' | 'manager'
+): boolean {
+  return memberships.some((m) => {
+    if (!m.is_active) return false;
+    if (requiredMemberRole && m.member_role !== requiredMemberRole) return false;
+    if (m.restaurant?.slug) {
+      return m.restaurant.slug === CAFE_DURGA_SLUG;
+    }
+    return true;
+  });
+}
+
+/**
+ * Enforces strict separation between the 3 dedicated Café Durga role login pages:
+ * - /admin_login -> super_admin ONLY
+ * - /owner-login -> owner ONLY (active + linked to Café Durga)
+ * - /manager_login -> manager ONLY (active + active Café Durga manager membership)
+ */
+export function validatePortalRoleAccess(
+  expectedRole: UserRole,
+  profile: Profile | null,
+  memberships: RestaurantMember[] = [],
+  cafeDurgaOwnerId?: string | null
+): RouteResolutionResult {
+  if (!profile) {
+    return {
+      ok: false,
+      error: {
+        code: 'missing_profile',
+        message:
+          'No user profile was loaded for this session. Cannot sign in without a valid public.profiles row.',
+      },
+    };
+  }
+
+  if (profile.account_status !== 'active') {
+    const statusLabel = profile.account_status || 'inactive';
+    return {
+      ok: false,
+      error: {
+        code: 'inactive_account',
+        message: `Your account is currently ${statusLabel}. Please contact the Café Durga owner or Super Admin.`,
+      },
+    };
+  }
+
+  if (!isValidProfileRole(profile.role)) {
+    return {
+      ok: false,
+      error: {
+        code: 'invalid_role',
+        message: `Account profile role "${String(profile.role ?? '(missing)')}" is not recognized.`,
+      },
+    };
+  }
+
+  if (expectedRole === 'super_admin') {
+    if (profile.role !== 'super_admin') {
+      return {
+        ok: false,
+        error: {
+          code: 'wrong_portal',
+          message:
+            'This login page is exclusively for the Café Durga Super Admin. Owners must use /owner-login and Managers must use /manager_login.',
+        },
+      };
+    }
+    return { ok: true, route: '/admin' };
+  }
+
+  if (expectedRole === 'owner') {
+    if (profile.role !== 'owner') {
+      return {
+        ok: false,
+        error: {
+          code: 'wrong_portal',
+          message:
+            profile.role === 'super_admin'
+              ? 'Super Admin accounts cannot sign in on Owner Login. Please use /admin_login.'
+              : 'Manager accounts cannot sign in on Owner Login. Please use /manager_login with your username.',
+        },
+      };
+    }
+
+    const linkedByOwnerId = cafeDurgaOwnerId ? cafeDurgaOwnerId === profile.id : false;
+    const linkedByMembership = hasActiveCafeDurgaMembership(memberships, 'owner');
+    if (cafeDurgaOwnerId !== undefined && !linkedByOwnerId && !linkedByMembership) {
+      return {
+        ok: false,
+        error: {
+          code: 'inactive_membership',
+          message:
+            'This owner account is not linked to Café Durga – Hinjawadi Branch. Please contact the Super Admin.',
+        },
+      };
+    }
+
+    return { ok: true, route: '/owner' };
+  }
+
+  // expectedRole === 'manager'
+  if (profile.role !== 'manager') {
+    return {
+      ok: false,
+      error: {
+        code: 'wrong_portal',
+        message:
+          profile.role === 'super_admin'
+            ? 'Super Admin accounts cannot sign in on Manager Login. Please use /admin_login.'
+            : 'Owner accounts cannot sign in on Manager Login. Please use /owner-login.',
+      },
+    };
+  }
+
+  if (!hasActiveCafeDurgaMembership(memberships, 'manager')) {
+    return {
+      ok: false,
+      error: {
+        code: 'inactive_membership',
+        message:
+          'Your manager access for Café Durga – Hinjawadi Branch is inactive or has been revoked. Please contact the owner.',
+      },
+    };
+  }
+
+  return { ok: true, route: '/manager' };
+}
+
 export function classifyAuthSignInError(error: SupabaseErrorLike | null | undefined): IdentityError {
   const rawMessage = sanitizeDiagnosticMessage(error?.message);
   const lower = rawMessage.toLowerCase();
@@ -111,7 +329,7 @@ export function classifyProfileQueryError(
       error: {
         code: 'missing_schema',
         message:
-          'Database migrations are missing: the public.profiles table was not found. Run migrations 001 through 004 in your Supabase SQL Editor.',
+          'Database migrations are missing: the public.profiles table was not found. Run migrations 001 through 005 in your Supabase SQL Editor.',
       },
     };
   }
@@ -137,7 +355,7 @@ export function classifyProfileQueryError(
       schemaMissing: false,
       error: {
         code: 'rls_permission',
-        message: `Profile lookup failed due to database RLS or permissions (${detailSuffix}). Confirm migration 002_cafe_durga_rls_and_rpcs.sql has been applied so authenticated users can read their own public.profiles row.`,
+        message: `Profile lookup failed due to database RLS or permissions (${detailSuffix}). Confirm migrations 002 and 005 have been applied so authenticated users can read their own public.profiles row.`,
       },
     };
   }
@@ -161,7 +379,7 @@ export function validateLoadedProfile(
       ok: false,
       error: {
         code: 'missing_profile',
-        message: `Signed in to Supabase Auth${emailLabel}, but no matching public.profiles row exists for Auth UUID ${authUser.id}. Ensure migration 001 has been run and a public.profiles record exists with this exact id.`,
+        message: `Signed in to Supabase Auth${emailLabel}, but no matching public.profiles row exists for Auth UUID ${authUser.id}. Ensure migrations 001–005 have been run and a public.profiles record exists with this exact id.`,
       },
     };
   }
@@ -194,7 +412,7 @@ export function validateLoadedProfile(
       ok: false,
       error: {
         code: 'inactive_account',
-        message: `Your account is currently ${statusLabel}. Please contact the restaurant owner or Intrahelp Super Admin to reactivate access.`,
+        message: `Your account is currently ${statusLabel}. Please contact the Café Durga owner or Super Admin to reactivate access.`,
       },
     };
   }
@@ -238,7 +456,7 @@ export function resolveDashboardRoute(
       ok: false,
       error: {
         code: 'inactive_account',
-        message: `Your account is currently ${statusLabel}. Please contact the restaurant owner or Intrahelp Super Admin.`,
+        message: `Your account is currently ${statusLabel}. Please contact the Café Durga owner or Super Admin.`,
       },
     };
   }
@@ -321,7 +539,7 @@ export async function fetchAndValidateIdentity(
         error: {
           code: 'missing_schema',
           message:
-            'Database migrations are incomplete: public.restaurant_members was not found. Run migrations 001 through 004 in your Supabase SQL Editor.',
+            'Database migrations are incomplete: public.restaurant_members was not found. Run migrations 001 through 005 in your Supabase SQL Editor.',
         },
       };
     }

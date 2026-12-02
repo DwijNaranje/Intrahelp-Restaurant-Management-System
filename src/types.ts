@@ -12,6 +12,8 @@ export type OrderStatus =
 export type SubscriptionStatus = 'pending' | 'active' | 'expired' | 'suspended';
 
 export interface ManagerPermissions {
+  can_manage_orders: boolean;
+  can_update_order_status: boolean;
   can_edit_prices: boolean;
   can_edit_items: boolean;
   can_complete_orders: boolean;
@@ -20,6 +22,8 @@ export interface ManagerPermissions {
 }
 
 export const DEFAULT_MANAGER_PERMISSIONS: ManagerPermissions = {
+  can_manage_orders: true,
+  can_update_order_status: true,
   can_edit_prices: false,
   can_edit_items: false,
   can_complete_orders: false,
@@ -31,6 +35,7 @@ export interface Profile {
   id: string;
   full_name: string;
   email: string;
+  username?: string | null;
   phone: string;
   role: UserRole;
   account_status: AccountStatus;
@@ -49,7 +54,10 @@ export interface RestaurantMember {
   is_active: boolean;
   created_at: string;
   updated_at: string;
-  profile?: Pick<Profile, 'id' | 'full_name' | 'email' | 'phone' | 'role' | 'account_status'>;
+  profile?: Pick<
+    Profile,
+    'id' | 'full_name' | 'email' | 'username' | 'phone' | 'role' | 'account_status'
+  >;
   restaurant?: Pick<Restaurant, 'id' | 'name' | 'branch_name' | 'slug'>;
 }
 
@@ -383,6 +391,7 @@ export interface CartLine {
 }
 
 export const CAFE_DURGA_SLUG = 'cafe-durga';
+export const CAFE_DURGA_DISPLAY_NAME = 'Café Durga – Hinjawadi Branch';
 
 export const BRAND_IMAGES = {
   hero: '/src/assets/images/cafe_durga_hero_1796121619073.jpg',

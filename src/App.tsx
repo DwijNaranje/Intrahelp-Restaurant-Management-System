@@ -8,6 +8,10 @@ import { OrderTrackingPage } from './pages/OrderTrackingPage.tsx';
 import { OrderHistoryPage } from './pages/OrderHistoryPage.tsx';
 import { ReviewsPage } from './pages/ReviewsPage.tsx';
 import { LoginPage } from './pages/LoginPage.tsx';
+import { AdminLoginPage } from './pages/AdminLoginPage.tsx';
+import { RegisterOwnerPage } from './pages/RegisterOwnerPage.tsx';
+import { OwnerLoginPage } from './pages/OwnerLoginPage.tsx';
+import { ManagerLoginPage } from './pages/ManagerLoginPage.tsx';
 import { OwnerDashboard } from './pages/OwnerDashboard.tsx';
 import { ManagerDashboard } from './pages/ManagerDashboard.tsx';
 import { AdminPortal } from './pages/AdminPortal.tsx';
@@ -51,6 +55,7 @@ const RouterShell: React.FC = () => {
   const path = route.pathname.replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(route.search);
 
+  // Customer routes
   if (path === '/') {
     return <HomePage onNavigate={navigate} />;
   }
@@ -83,10 +88,28 @@ const RouterShell: React.FC = () => {
     return <ReviewsPage onNavigate={navigate} />;
   }
 
+  // Dedicated role authentication & registration routes
+  if (path === '/admin_login') {
+    return <AdminLoginPage onNavigate={navigate} />;
+  }
+
+  if (path === '/regsiter_owner' || path === '/register_owner') {
+    return <RegisterOwnerPage onNavigate={navigate} />;
+  }
+
+  if (path === '/owner-login') {
+    return <OwnerLoginPage onNavigate={navigate} />;
+  }
+
+  if (path === '/manager_login') {
+    return <ManagerLoginPage onNavigate={navigate} />;
+  }
+
   if (path === '/login') {
     return <LoginPage onNavigate={navigate} />;
   }
 
+  // Protected role dashboards
   if (path === '/owner') {
     return <OwnerDashboard onNavigate={navigate} />;
   }

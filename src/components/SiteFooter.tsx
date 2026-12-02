@@ -58,8 +58,21 @@ export const SiteFooter: React.FC<SiteFooterProps> = ({ restaurant, onNavigate }
               </button>
             </li>
             <li>
-              <button type="button" onClick={() => onNavigate('/login')} className="hover:text-white">
-                Owner / Manager Login
+              <button
+                type="button"
+                onClick={() => onNavigate('/owner-login')}
+                className="hover:text-white"
+              >
+                Owner Login
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                onClick={() => onNavigate('/manager_login')}
+                className="hover:text-white"
+              >
+                Manager Login
               </button>
             </li>
           </ul>
@@ -127,7 +140,7 @@ export const SiteFooter: React.FC<SiteFooterProps> = ({ restaurant, onNavigate }
             © {new Date().getFullYear()} {restaurant?.name || 'Café Durga'} — {branch}. All rights
             reserved.
           </span>
-          <span>Powered by Intrahelp Restaurant Management</span>
+          <span>Café Durga – Hinjawadi Branch · Pune, Maharashtra</span>
         </div>
       </div>
     </footer>

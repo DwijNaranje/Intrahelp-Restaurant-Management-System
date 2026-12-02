@@ -23,14 +23,14 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import {
+  createCafeDurgaManager,
   createMenuCategory,
   createMenuItem,
-  createOrAssignManager,
   createTable,
   deleteMenuCategory,
   deleteMenuItem,
   deleteTable,
-  fetchAccessibleRestaurants,
+  fetchCafeDurgaRestaurant,
   fetchMenuCategories,
   fetchMenuItems,
   fetchRestaurantManagers,
@@ -41,8 +41,10 @@ import {
   fetchTables,
   moderateRestaurantReview,
   ownerUpdateMenuItem,
+  resetCafeDurgaManagerPassword,
   revokeManagerMember,
   subscribeToRestaurantOrders,
+  toggleCafeDurgaManagerStatus,
   updateManagerMember,
   updateMenuCategory,
   updateOrderWorkflow,
@@ -50,6 +52,7 @@ import {
   updateRestaurantSettings,
   updateTable,
 } from '../lib/dataService.ts';
+import { validateManagerCreationInput } from '../lib/authRouting.ts';
 import { uploadRestaurantImage } from '../lib/supabase.ts';
 import {
   downloadTableQrCard,
@@ -62,6 +65,7 @@ import {
 } from '../lib/qr.ts';
 import { buildTableMenuPath } from '../lib/whatsapp.ts';
 import {
+  CAFE_DURGA_DISPLAY_NAME,
   DEFAULT_MANAGER_PERMISSIONS,
   formatDateIN,
   formatDateTimeIN,
@@ -115,11 +119,13 @@ const NAV_ITEMS: Array<{ id: OwnerTab; label: string; icon: React.ComponentType<
 ];
 
 const PERMISSION_LABELS: Array<{ key: keyof ManagerPermissions; label: string; desc: string }> = [
+  { key: 'can_manage_orders', label: 'View & Manage Orders', desc: 'View live incoming orders and kitchen notes' },
+  { key: 'can_update_order_status', label: 'Update Order Status', desc: 'Accept, prepare, mark ready, or reject orders' },
   { key: 'can_complete_orders', label: 'Complete Orders', desc: 'Mark orders as Completed' },
   { key: 'can_edit_items', label: 'Edit Menu Items', desc: 'Update dish names and descriptions' },
-  { key: 'can_edit_prices', label: 'Edit Prices', desc: 'Modify menu item prices (₹)' },
+  { key: 'can_edit_prices', label: 'Edit Menu Prices', desc: 'Modify menu item prices (₹)' },
   { key: 'can_view_analytics', label: 'View Analytics', desc: 'Access order trends & top dishes' },
-  { key: 'can_manage_managers', label: 'Manage Team', desc: 'Add or toggle other managers' },
+  { key: 'can_manage_managers', label: 'Manage Other Managers', desc: 'Add or toggle other floor managers' },
 ];
 
 export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) => {
@@ -127,8 +133,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     useAuth();
 
   const [tab, setTab] = useState<OwnerTab>('overview');
-  const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
-  const [activeRestaurantId, setActiveRestaurantId] = useState<string>('');
+  const [activeRestaurant, setActiveRestaurant] = useState<Restaurant | null>(null);
   const [settings, setSettings] = useState<RestaurantSettings | null>(null);
   const [categories, setCategories] = useState<MenuCategory[]>([]);
   const [items, setItems] = useState<MenuItem[]>([]);
@@ -173,13 +178,18 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
   const [qrPreviews, setQrPreviews] = useState<Record<string, string>>({});
   const [downloadingAllQrs, setDownloadingAllQrs] = useState<boolean>(false);
 
-  // Manager creation state
-  const [mgrEmail, setMgrEmail] = useState<string>('');
+  // Manager creation & password reset state
+  const [mgrUsername, setMgrUsername] = useState<string>('');
   const [mgrPassword, setMgrPassword] = useState<string>('');
+  const [mgrConfirmPassword, setMgrConfirmPassword] = useState<string>('');
   const [mgrName, setMgrName] = useState<string>('');
   const [mgrPhone, setMgrPhone] = useState<string>('');
   const [mgrPerms, setMgrPerms] = useState<ManagerPermissions>({ ...DEFAULT_MANAGER_PERMISSIONS });
   const [savingMgr, setSavingMgr] = useState<boolean>(false);
+  const [resetTargetMemberId, setResetTargetMemberId] = useState<string | null>(null);
+  const [resetNewPassword, setResetNewPassword] = useState<string>('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState<string>('');
+  const [resettingPassword, setResettingPassword] = useState<boolean>(false);
 
   // Review filter
   const [reviewFilter, setReviewFilter] = useState<'all' | 'pending' | 'published'>('all');
@@ -196,11 +206,6 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     profile?.role === 'super_admin' ||
     memberships.some((m) => m.member_role === 'owner' && m.is_active);
 
-  const activeRestaurant = useMemo(
-    () => restaurants.find((r) => r.id === activeRestaurantId) ?? restaurants[0] ?? null,
-    [restaurants, activeRestaurantId]
-  );
-
   const loadWorkspace = useCallback(async () => {
     if (!isConfigured || !profile) {
       setLoadingData(false);
@@ -208,14 +213,12 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     }
     setLoadingData(true);
     try {
-      const restList = await fetchAccessibleRestaurants();
-      setRestaurants(restList);
-      const target = restList.find((r) => r.id === activeRestaurantId) ?? restList[0];
+      const target = await fetchCafeDurgaRestaurant();
+      setActiveRestaurant(target);
       if (!target) {
         setLoadingData(false);
         return;
       }
-      setActiveRestaurantId(target.id);
       setRestForm(target);
 
       const [setRes, catRes, itemRes, tabRes, ordRes, mgrRes, revRes, subRes] = await Promise.all([
@@ -244,7 +247,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     } finally {
       setLoadingData(false);
     }
-  }, [isConfigured, profile, activeRestaurantId, showToast]);
+  }, [isConfigured, profile, showToast]);
 
   useEffect(() => {
     if (!authLoading && profile && isOwnerRole) {
@@ -438,9 +441,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
         tax_note: settingsForm.tax_note,
         welcome_message: settingsForm.welcome_message,
       });
-      setRestaurants((prev) =>
-        prev.map((r) => (r.id === updated.id ? { ...r, ...updated } : r))
-      );
+      setActiveRestaurant((prev) => (prev ? { ...prev, ...updated } : updated));
       setSettings(updatedSettings);
       showToast('ok', 'Restaurant profile & ordering settings saved.');
     } catch (err) {
@@ -712,25 +713,40 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
   const handleCreateManager = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeRestaurant) return;
+
+    const validation = validateManagerCreationInput({
+      fullName: mgrName,
+      username: mgrUsername,
+      password: mgrPassword,
+      confirmPassword: mgrConfirmPassword,
+    });
+    if (!validation.ok) {
+      showToast('err', validation.error);
+      return;
+    }
+
     setSavingMgr(true);
     try {
-      await createOrAssignManager({
-        restaurantId: activeRestaurant.id,
-        email: mgrEmail,
-        password: mgrPassword || undefined,
-        displayName: mgrName,
-        contactPhone: mgrPhone,
+      await createCafeDurgaManager({
+        fullName: mgrName,
+        username: validation.username,
+        password: mgrPassword,
+        confirmPassword: mgrConfirmPassword,
+        phone: mgrPhone,
         permissions: mgrPerms,
-        isActive: true,
       });
       const fresh = await fetchRestaurantManagers(activeRestaurant.id);
       setManagers(fresh);
-      setMgrEmail('');
+      setMgrUsername('');
       setMgrPassword('');
+      setMgrConfirmPassword('');
       setMgrName('');
       setMgrPhone('');
       setMgrPerms({ ...DEFAULT_MANAGER_PERMISSIONS });
-      showToast('ok', 'Manager account added & permissions saved.');
+      showToast(
+        'ok',
+        `Manager @${validation.username} created. They can sign in now at /manager_login.`
+      );
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Unable to create manager.');
     } finally {
@@ -738,14 +754,47 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     }
   };
 
+  const handleResetManagerPassword = async (member: RestaurantMember) => {
+    if (resetNewPassword.length < 8) {
+      showToast('err', 'New manager password must be at least 8 characters long.');
+      return;
+    }
+    if (resetNewPassword !== resetConfirmPassword) {
+      showToast('err', 'New password and confirm password do not match.');
+      return;
+    }
+    setResettingPassword(true);
+    try {
+      await resetCafeDurgaManagerPassword({
+        memberId: member.id,
+        newPassword: resetNewPassword,
+        confirmPassword: resetConfirmPassword,
+      });
+      setResetTargetMemberId(null);
+      setResetNewPassword('');
+      setResetConfirmPassword('');
+      showToast(
+        'ok',
+        `Password updated for ${member.display_name || member.profile?.full_name || 'manager'}.`
+      );
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Unable to reset manager password.');
+    } finally {
+      setResettingPassword(false);
+    }
+  };
+
   const handleToggleManagerPermission = async (
     member: RestaurantMember,
     permKey: keyof ManagerPermissions
   ) => {
-    const nextPerms: ManagerPermissions = {
+    const currentPerms: ManagerPermissions = {
       ...DEFAULT_MANAGER_PERMISSIONS,
-      ...member.permissions,
-      [permKey]: !member.permissions?.[permKey],
+      ...(member.permissions ?? {}),
+    };
+    const nextPerms: ManagerPermissions = {
+      ...currentPerms,
+      [permKey]: !currentPerms[permKey],
     };
     try {
       const updated = await updateManagerMember(member.id, { permissions: nextPerms });
@@ -757,9 +806,15 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
 
   const handleToggleManagerActive = async (member: RestaurantMember) => {
     try {
-      const updated = await updateManagerMember(member.id, { is_active: !member.is_active });
+      const updated = await toggleCafeDurgaManagerStatus({
+        memberId: member.id,
+        isActive: !member.is_active,
+      });
       setManagers((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
-      showToast('ok', `${member.display_name || 'Manager'} is now ${updated.is_active ? 'active' : 'inactive'}.`);
+      showToast(
+        'ok',
+        `${member.display_name || 'Manager'} is now ${updated.is_active ? 'active' : 'inactive'}.`
+      );
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Unable to update manager status.');
     }
@@ -814,13 +869,15 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     return (
       <div className="min-h-screen bg-[#FAF9F6] flex flex-col items-center justify-center p-6 text-center space-y-4">
         <h1 className="font-display text-2xl font-bold text-[#2E1638]">Owner Sign-In Required</h1>
-        <p className="text-sm text-stone-600">Please sign in with your Restaurant Owner credentials.</p>
+        <p className="text-sm text-stone-600">
+          Please sign in with the {CAFE_DURGA_DISPLAY_NAME} Owner account.
+        </p>
         <button
           type="button"
-          onClick={() => onNavigate('/login')}
+          onClick={() => onNavigate('/owner-login')}
           className="px-5 py-2.5 rounded-xl bg-[#2E1638] text-white text-sm font-semibold"
         >
-          Go to Staff Login
+          Go to Owner Login
         </button>
       </div>
     );
@@ -917,7 +974,8 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
             <button
               type="button"
               onClick={() => {
-                void signOut().then(() => onNavigate('/login'));
+                const targetLogin = profile.role === 'super_admin' ? '/admin_login' : '/owner-login';
+                void signOut().then(() => onNavigate(targetLogin));
               }}
               aria-label="Sign out"
               className="p-2 rounded-lg bg-white/10 hover:bg-red-500/30 text-white"
@@ -2088,8 +2146,8 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                     Managers &amp; Role Permissions
                   </h1>
                   <p className="text-sm text-stone-600">
-                    Provision Café Durga floor managers and control exact permissions per person.
-                    Passwords are handled directly by Supabase Auth and never stored in plain text.
+                    Create manager accounts for {CAFE_DURGA_DISPLAY_NAME} with unique usernames and
+                    passwords. Managers sign in exclusively at <span className="font-mono">/manager_login</span>.
                   </p>
                 </div>
 
@@ -2098,15 +2156,16 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                   onSubmit={handleCreateManager}
                   className="bg-white border border-stone-200 rounded-2xl p-6 space-y-5"
                 >
-                  <h2 className="font-semibold text-stone-900">Add or Assign Manager</h2>
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <h2 className="font-semibold text-stone-900">Create New Manager Account</h2>
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
                     <div>
                       <label className="block text-xs font-medium text-stone-700 mb-1">
-                        Manager Name *
+                        Manager Full Name *
                       </label>
                       <input
                         type="text"
                         required
+                        minLength={2}
                         value={mgrName}
                         onChange={(e) => setMgrName(e.target.value)}
                         placeholder="e.g., Suresh Patil"
@@ -2115,47 +2174,64 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                     </div>
                     <div>
                       <label className="block text-xs font-medium text-stone-700 mb-1">
-                        Email Address *
+                        Unique Username *
                       </label>
                       <input
-                        type="email"
+                        type="text"
                         required
-                        value={mgrEmail}
-                        onChange={(e) => setMgrEmail(e.target.value)}
-                        placeholder="manager@cafedurga.in"
-                        className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        value={mgrUsername}
+                        onChange={(e) => setMgrUsername(e.target.value)}
+                        placeholder="e.g., suresh.floor"
+                        className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm font-mono"
                       />
                     </div>
                     <div>
                       <label className="block text-xs font-medium text-stone-700 mb-1">
-                        Initial Password (New User)
+                        Password *
                       </label>
                       <input
                         type="password"
-                        minLength={6}
+                        required
+                        minLength={8}
                         value={mgrPassword}
                         onChange={(e) => setMgrPassword(e.target.value)}
-                        placeholder="Min 6 chars (leave blank if existing)"
+                        placeholder="Min. 8 characters"
                         className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm"
                       />
                     </div>
                     <div>
                       <label className="block text-xs font-medium text-stone-700 mb-1">
-                        Contact Phone
+                        Confirm Password *
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        minLength={8}
+                        value={mgrConfirmPassword}
+                        onChange={(e) => setMgrConfirmPassword(e.target.value)}
+                        placeholder="Re-enter password"
+                        className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-stone-700 mb-1">
+                        Phone (Optional)
                       </label>
                       <input
                         type="tel"
                         value={mgrPhone}
                         onChange={(e) => setMgrPhone(e.target.value)}
                         placeholder="10-digit mobile"
-                        className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm"
+                        className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm tabular-nums"
                       />
                     </div>
                   </div>
 
                   <div className="space-y-2">
                     <p className="text-xs font-semibold text-stone-700">Granted Permissions</p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                       {PERMISSION_LABELS.map((p) => (
                         <label
                           key={p.key}
@@ -2183,7 +2259,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                     disabled={savingMgr}
                     className="px-5 py-2.5 rounded-xl bg-[#15803D] hover:bg-[#166534] disabled:bg-stone-300 text-white text-sm font-semibold"
                   >
-                    {savingMgr ? 'Saving Manager…' : 'Create / Assign Manager'}
+                    {savingMgr ? 'Creating Manager…' : 'Create Manager Account'}
                   </button>
                 </form>
 
@@ -2191,74 +2267,144 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                 <div className="space-y-3">
                   {managers.filter((m) => m.member_role === 'manager').length === 0 ? (
                     <div className="bg-white border border-stone-200 rounded-2xl p-8 text-center text-sm text-stone-500">
-                      No managers assigned yet. Add your first floor manager above.
+                      No managers created yet. Add your first Café Durga floor manager above.
                     </div>
                   ) : (
                     managers
                       .filter((m) => m.member_role === 'manager')
-                      .map((m) => (
-                        <div
-                          key={m.id}
-                          className="bg-white border border-stone-200 rounded-2xl p-5 space-y-4"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-3">
-                            <div>
-                              <h3 className="font-semibold text-stone-900">
-                                {m.display_name || m.profile?.full_name || 'Manager'}
-                              </h3>
-                              <p className="text-xs text-stone-500">
-                                {m.profile?.email} {m.contact_phone ? `· ${m.contact_phone}` : ''}
-                              </p>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => void handleToggleManagerActive(m)}
-                                className={`px-3 py-1 rounded-lg text-xs font-semibold border ${
-                                  m.is_active
-                                    ? 'bg-emerald-50 border-emerald-200 text-[#15803D]'
-                                    : 'bg-stone-100 border-stone-200 text-stone-500'
-                                }`}
-                              >
-                                {m.is_active ? 'Active' : 'Inactive'}
-                              </button>
-                              {confirmDeleteId === `mgr:${m.id}` ? (
+                      .map((m) => {
+                        const effectivePerms: ManagerPermissions = {
+                          ...DEFAULT_MANAGER_PERMISSIONS,
+                          ...(m.permissions ?? {}),
+                        };
+                        const isResetOpen = resetTargetMemberId === m.id;
+                        return (
+                          <div
+                            key={m.id}
+                            className="bg-white border border-stone-200 rounded-2xl p-5 space-y-4"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                              <div>
+                                <h3 className="font-semibold text-stone-900">
+                                  {m.display_name || m.profile?.full_name || 'Manager'}
+                                </h3>
+                                <p className="text-xs text-stone-500">
+                                  {m.profile?.username ? (
+                                    <span className="font-mono font-semibold text-[#15803D]">
+                                      @{m.profile.username}
+                                    </span>
+                                  ) : (
+                                    <span>{m.profile?.email}</span>
+                                  )}
+                                  {m.contact_phone ? ` · ${m.contact_phone}` : ''}
+                                </p>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
                                 <button
                                   type="button"
-                                  onClick={() => void handleRevokeManager(m.id)}
-                                  className="px-3 py-1 rounded-lg bg-red-600 text-white text-xs font-semibold"
+                                  onClick={() => void handleToggleManagerActive(m)}
+                                  className={`px-3 py-1 rounded-lg text-xs font-semibold border ${
+                                    m.is_active
+                                      ? 'bg-emerald-50 border-emerald-200 text-[#15803D]'
+                                      : 'bg-stone-100 border-stone-200 text-stone-500'
+                                  }`}
                                 >
-                                  Confirm Revoke
+                                  {m.is_active ? 'Active' : 'Inactive'}
                                 </button>
-                              ) : (
                                 <button
                                   type="button"
-                                  onClick={() => setConfirmDeleteId(`mgr:${m.id}`)}
-                                  className="px-3 py-1 rounded-lg border border-red-200 text-red-700 text-xs font-semibold hover:bg-red-50"
+                                  onClick={() => {
+                                    if (isResetOpen) {
+                                      setResetTargetMemberId(null);
+                                      setResetNewPassword('');
+                                      setResetConfirmPassword('');
+                                    } else {
+                                      setResetTargetMemberId(m.id);
+                                      setResetNewPassword('');
+                                      setResetConfirmPassword('');
+                                    }
+                                  }}
+                                  className="px-3 py-1 rounded-lg border border-stone-300 text-stone-700 text-xs font-semibold hover:bg-stone-50"
                                 >
-                                  Revoke Access
+                                  {isResetOpen ? 'Cancel Reset' : 'Reset Password'}
                                 </button>
-                              )}
+                                {confirmDeleteId === `mgr:${m.id}` ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleRevokeManager(m.id)}
+                                    className="px-3 py-1 rounded-lg bg-red-600 text-white text-xs font-semibold"
+                                  >
+                                    Confirm Revoke
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(`mgr:${m.id}`)}
+                                    className="px-3 py-1 rounded-lg border border-red-200 text-red-700 text-xs font-semibold hover:bg-red-50"
+                                  >
+                                    Revoke Access
+                                  </button>
+                                )}
+                              </div>
                             </div>
-                          </div>
 
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
-                            {PERMISSION_LABELS.map((p) => (
-                              <label
-                                key={p.key}
-                                className="flex items-center gap-2 px-3 py-2 rounded-lg border border-stone-200 text-xs cursor-pointer hover:bg-stone-50"
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={Boolean(m.permissions?.[p.key])}
-                                  onChange={() => void handleToggleManagerPermission(m, p.key)}
-                                />
-                                <span className="font-medium text-stone-800">{p.label}</span>
-                              </label>
-                            ))}
+                            {isResetOpen && (
+                              <div className="bg-stone-50 border border-stone-200 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                                <div>
+                                  <label className="block text-xs font-medium text-stone-700 mb-1">
+                                    New Password *
+                                  </label>
+                                  <input
+                                    type="password"
+                                    minLength={8}
+                                    value={resetNewPassword}
+                                    onChange={(e) => setResetNewPassword(e.target.value)}
+                                    placeholder="Min. 8 characters"
+                                    className="w-full px-3 py-1.5 rounded-lg border border-stone-300 text-sm bg-white"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-xs font-medium text-stone-700 mb-1">
+                                    Confirm New Password *
+                                  </label>
+                                  <input
+                                    type="password"
+                                    minLength={8}
+                                    value={resetConfirmPassword}
+                                    onChange={(e) => setResetConfirmPassword(e.target.value)}
+                                    placeholder="Re-enter password"
+                                    className="w-full px-3 py-1.5 rounded-lg border border-stone-300 text-sm bg-white"
+                                  />
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={resettingPassword}
+                                  onClick={() => void handleResetManagerPassword(m)}
+                                  className="px-4 py-2 rounded-lg bg-[#2E1638] hover:bg-[#3f1f4d] disabled:bg-stone-300 text-white text-xs font-semibold"
+                                >
+                                  {resettingPassword ? 'Updating…' : 'Save New Password'}
+                                </button>
+                              </div>
+                            )}
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                              {PERMISSION_LABELS.map((p) => (
+                                <label
+                                  key={p.key}
+                                  className="flex items-center gap-2 px-3 py-2 rounded-lg border border-stone-200 text-xs cursor-pointer hover:bg-stone-50"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(effectivePerms[p.key])}
+                                    onChange={() => void handleToggleManagerPermission(m, p.key)}
+                                  />
+                                  <span className="font-medium text-stone-800">{p.label}</span>
+                                </label>
+                              ))}
+                            </div>
                           </div>
-                        </div>
-                      ))
+                        );
+                      })
                   )}
                 </div>
               </div>
@@ -2692,8 +2838,8 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                     Subscription Status
                   </h1>
                   <p className="text-sm text-stone-600">
-                    Managed manually by the Intrahelp Super Admin during this testing phase. No
-                    automatic free trial or online payment collection is enabled.
+                    Managed manually by the Café Durga Super Admin. No automatic free trial or
+                    online payment collection is enabled.
                   </p>
                 </div>
 
@@ -2702,7 +2848,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                     <div>
                       <p className="text-xs font-medium text-stone-500">Current Plan</p>
                       <h2 className="font-display text-2xl font-bold text-[#2E1638]">
-                        {subscription?.plan_name || 'Intrahelp Standard'}
+                        {subscription?.plan_name || 'Café Durga Monthly Plan'}
                       </h2>
                     </div>
                     <span
@@ -2746,8 +2892,8 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                   <div className="flex items-center gap-2 text-xs text-stone-500 pt-1">
                     <ShieldCheck className="w-4 h-4 text-[#15803D] shrink-0" />
                     <span>
-                      To activate, extend, or suspend this branch&apos;s subscription, contact the
-                      Intrahelp Super Admin.
+                      To activate, extend, or suspend {CAFE_DURGA_DISPLAY_NAME}&apos;s subscription,
+                      contact the Super Admin.
                     </span>
                   </div>
                 </div>

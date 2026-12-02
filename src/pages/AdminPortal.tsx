@@ -16,6 +16,8 @@ import {
   fetchSuperAdminOverview,
 } from '../lib/dataService.ts';
 import {
+  CAFE_DURGA_DISPLAY_NAME,
+  CAFE_DURGA_SLUG,
   formatDateIN,
   formatDateTimeIN,
   formatINR,
@@ -32,15 +34,15 @@ interface AdminPortalProps {
   onNavigate: (to: string) => void;
 }
 
-type AdminTab = 'subscriptions' | 'restaurants' | 'accounts' | 'audit';
+type AdminTab = 'subscriptions' | 'branch' | 'accounts' | 'audit';
 
 export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigate }) => {
   const { profile, loading: authLoading, isConfigured, schemaNeedsMigration, signOut } = useAuth();
 
   const [tab, setTab] = useState<AdminTab>('subscriptions');
   const [profiles, setProfiles] = useState<Profile[]>([]);
-  const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
-  const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
+  const [restaurant, setRestaurant] = useState<Restaurant | null>(null);
+  const [subscription, setSubscription] = useState<Subscription | null>(null);
   const [auditLogs, setAuditLogs] = useState<AdminAuditLog[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -48,7 +50,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigate }) => {
   const [subDays, setSubDays] = useState<number>(30);
   const [subNotes, setSubNotes] = useState<string>('');
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [ownerEmailByRest, setOwnerEmailByRest] = useState<Record<string, string>>({});
+  const [ownerEmailDraft, setOwnerEmailDraft] = useState<string>('');
 
   const showToast = useCallback((type: 'ok' | 'err', text: string) => {
     setToast({ type, text });
@@ -65,9 +67,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigate }) => {
     setLoading(true);
     try {
       const data = await fetchSuperAdminOverview();
+      const cafeDurga =
+        data.restaurants.find((r) => r.slug === CAFE_DURGA_SLUG) ?? data.restaurants[0] ?? null;
+      const cafeSub =
+        data.subscriptions.find(
+          (s) => s.restaurant?.slug === CAFE_DURGA_SLUG || s.restaurant_id === cafeDurga?.id
+        ) ?? null;
+
       setProfiles(data.profiles);
-      setRestaurants(data.restaurants);
-      setSubscriptions(data.subscriptions);
+      setRestaurant(cafeDurga);
+      setSubscription(cafeSub);
       setAuditLogs(data.auditLogs);
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Failed to load Super Admin data.');
@@ -95,7 +104,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigate }) => {
         notes: subNotes || `Manual Super Admin action: ${action}`,
       });
       await loadAll();
-      showToast('ok', `Subscription updated (${action}).`);
+      showToast('ok', `Café Durga subscription updated (${action}).`);
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Failed to update subscription.');
     } finally {
@@ -104,7 +113,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigate }) => {
   };
 
   const handleAssignOwner = async (restaurantId: string) => {
-    const email = (ownerEmailByRest[restaurantId] ?? '').trim();
+    const email = ownerEmailDraft.trim();
     if (!email) {
       showToast('err', 'Enter the registered owner email address.');
       return;
@@ -112,9 +121,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigate }) => {
     setBusyId(restaurantId);
     try {
       await adminAssignOwner(restaurantId, email);
-      setOwnerEmailByRest((prev) => ({ ...prev, [restaurantId]: '' }));
+      setOwnerEmailDraft('');
       await loadAll();
-      showToast('ok', `Assigned ${email} as Owner.`);
+      showToast('ok', `Assigned ${email} as the Café Durga Owner.`);
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Failed to assign owner.');
     } finally {
@@ -146,15 +155,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigate }) => {
           Super Admin Access Required
         </h1>
         <p className="text-sm text-stone-600 max-w-md">
-          This control panel is restricted strictly to the Intrahelp Super Admin account.
+          This control portal is restricted strictly to the Café Durga Super Admin account.
         </p>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap justify-center gap-2">
           <button
             type="button"
-            onClick={() => onNavigate('/login')}
+            onClick={() => onNavigate('/admin_login')}
             className="px-5 py-2.5 rounded-xl bg-[#2E1638] text-white text-sm font-semibold"
           >
-            Sign In
+            Go to Super Admin Login
           </button>
           <button
             type="button"
@@ -168,20 +177,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigate }) => {
     );
   }
 
+  const ownerProfile = restaurant ? profiles.find((p) => p.id === restaurant.owner_id) : undefined;
+
   return (
     <div className="min-h-screen bg-[#FAF9F6] text-stone-900 flex flex-col lg:flex-row">
       {/* Sidebar */}
       <aside className="w-full lg:w-64 bg-[#2E1638] text-purple-100 shrink-0 flex flex-col">
         <div className="p-5 border-b border-white/10 space-y-2">
-          <BrandMark name="Intrahelp Admin" darkSurface />
-          <p className="text-xs text-purple-200/80">Protected Super Admin Control</p>
+          <BrandMark name="Café Durga" darkSurface />
+          <p className="text-xs text-purple-200/80">Super Admin · Hinjawadi Branch</p>
         </div>
 
         <nav className="p-3 flex-1 flex lg:flex-col gap-1 overflow-x-auto">
           {[
-            { id: 'subscriptions' as AdminTab, label: 'Subscriptions', icon: CreditCard },
-            { id: 'restaurants' as AdminTab, label: 'Restaurants & Owners', icon: Store },
-            { id: 'accounts' as AdminTab, label: 'User Accounts', icon: Users },
+            { id: 'subscriptions' as AdminTab, label: 'Subscription', icon: CreditCard },
+            { id: 'branch' as AdminTab, label: 'Branch & Owner', icon: Store },
+            { id: 'accounts' as AdminTab, label: 'Staff Accounts', icon: Users },
             { id: 'audit' as AdminTab, label: 'Audit Logs', icon: Activity },
           ].map((item) => {
             const Icon = item.icon;
@@ -217,7 +228,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigate }) => {
             <button
               type="button"
               onClick={() => {
-                void signOut().then(() => onNavigate('/login'));
+                void signOut().then(() => onNavigate('/admin_login'));
               }}
               aria-label="Sign out"
               className="p-2 rounded-lg bg-white/10 hover:bg-red-500/30 text-white"
@@ -245,11 +256,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigate }) => {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="font-display text-3xl font-bold text-[#2E1638]">
-              Super Admin Control Center
+              {CAFE_DURGA_DISPLAY_NAME} — Super Admin
             </h1>
             <p className="text-sm text-stone-600">
-              Manual subscription activation, owner assignment, and full audit trail. Zero
-              automatic trials or online payment collection.
+              Dedicated branch oversight, manual subscription activation, owner assignment, and
+              system audit trail.
             </p>
           </div>
           <button
@@ -264,7 +275,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigate }) => {
 
         {loading ? (
           <div className="bg-white border border-stone-200 rounded-2xl p-10 text-center text-sm text-stone-500">
-            Loading platform overview…
+            Loading Café Durga administrative data…
           </div>
         ) : (
           <>
@@ -292,146 +303,142 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigate }) => {
                       type="text"
                       value={subNotes}
                       onChange={(e) => setSubNotes(e.target.value)}
-                      placeholder="e.g., Activated for Café Durga Hinjawadi live pilot"
+                      placeholder="e.g., Activated for Café Durga Hinjawadi live operations"
                       className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm"
                     />
                   </div>
                 </div>
 
-                <div className="space-y-4">
-                  {subscriptions.map((sub) => {
-                    const active = isSubscriptionActive(sub);
-                    const rest = sub.restaurant;
-                    return (
-                      <div
-                        key={sub.id}
-                        className="bg-white border border-stone-200 rounded-2xl p-6 space-y-4"
-                      >
-                        <div className="flex flex-wrap items-start justify-between gap-3">
-                          <div>
-                            <h2 className="font-display text-xl font-bold text-[#2E1638]">
-                              {rest?.name || 'Restaurant'}
-                              {rest?.branch_name ? ` — ${rest.branch_name}` : ''}
-                            </h2>
-                            <p className="text-xs text-stone-500 font-mono">
-                              Slug: {rest?.slug || '—'} · Plan: {sub.plan_name} (
-                              {formatINR(sub.monthly_amount)}/mo)
-                            </p>
-                          </div>
-                          <span
-                            className={`px-3 py-1 rounded-md text-xs font-semibold uppercase border ${
-                              active
-                                ? 'bg-emerald-50 border-emerald-200 text-[#15803D]'
-                                : 'bg-amber-50 border-amber-200 text-amber-800'
-                            }`}
-                          >
-                            {sub.status}
-                          </span>
-                        </div>
-
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 text-xs text-stone-600">
-                          <div>
-                            Start: <strong className="tabular-nums">{formatDateIN(sub.start_date)}</strong>
-                          </div>
-                          <div>
-                            Expiry: <strong className="tabular-nums">{formatDateIN(sub.expiry_date)}</strong>
-                          </div>
-                          <div>Notes: {sub.notes || '—'}</div>
-                        </div>
-
-                        <div className="flex flex-wrap gap-2 pt-2 border-t border-stone-100">
-                          <button
-                            type="button"
-                            disabled={busyId === sub.id}
-                            onClick={() => void handleSubscriptionAction(sub, 'activate')}
-                            className="px-3.5 py-2 rounded-lg bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold"
-                          >
-                            Activate ({subDays}d)
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyId === sub.id}
-                            onClick={() => void handleSubscriptionAction(sub, 'extend')}
-                            className="px-3.5 py-2 rounded-lg bg-[#2E1638] hover:bg-[#3f1f4d] text-white text-xs font-semibold"
-                          >
-                            Extend (+{subDays}d)
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyId === sub.id}
-                            onClick={() => void handleSubscriptionAction(sub, 'expire')}
-                            className="px-3.5 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-xs font-semibold"
-                          >
-                            Mark Expired
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyId === sub.id}
-                            onClick={() => void handleSubscriptionAction(sub, 'suspend')}
-                            className="px-3.5 py-2 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs font-semibold"
-                          >
-                            Suspend
-                          </button>
-                        </div>
+                {!subscription ? (
+                  <div className="bg-white border border-stone-200 rounded-2xl p-8 text-center text-sm text-stone-500">
+                    No subscription record found for {CAFE_DURGA_DISPLAY_NAME}.
+                  </div>
+                ) : (
+                  <div className="bg-white border border-stone-200 rounded-2xl p-6 space-y-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <h2 className="font-display text-xl font-bold text-[#2E1638]">
+                          {CAFE_DURGA_DISPLAY_NAME}
+                        </h2>
+                        <p className="text-xs text-stone-500 font-mono">
+                          Plan: {subscription.plan_name} ({formatINR(subscription.monthly_amount)}
+                          /mo)
+                        </p>
                       </div>
-                    );
-                  })}
-                </div>
+                      <span
+                        className={`px-3 py-1 rounded-md text-xs font-semibold uppercase border ${
+                          isSubscriptionActive(subscription)
+                            ? 'bg-emerald-50 border-emerald-200 text-[#15803D]'
+                            : 'bg-amber-50 border-amber-200 text-amber-800'
+                        }`}
+                      >
+                        {subscription.status}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 text-xs text-stone-600">
+                      <div>
+                        Start:{' '}
+                        <strong className="tabular-nums">
+                          {formatDateIN(subscription.start_date)}
+                        </strong>
+                      </div>
+                      <div>
+                        Expiry:{' '}
+                        <strong className="tabular-nums">
+                          {formatDateIN(subscription.expiry_date)}
+                        </strong>
+                      </div>
+                      <div>Notes: {subscription.notes || '—'}</div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2 pt-2 border-t border-stone-100">
+                      <button
+                        type="button"
+                        disabled={busyId === subscription.id}
+                        onClick={() => void handleSubscriptionAction(subscription, 'activate')}
+                        className="px-3.5 py-2 rounded-lg bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold"
+                      >
+                        Activate ({subDays}d)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === subscription.id}
+                        onClick={() => void handleSubscriptionAction(subscription, 'extend')}
+                        className="px-3.5 py-2 rounded-lg bg-[#2E1638] hover:bg-[#3f1f4d] text-white text-xs font-semibold"
+                      >
+                        Extend (+{subDays}d)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === subscription.id}
+                        onClick={() => void handleSubscriptionAction(subscription, 'expire')}
+                        className="px-3.5 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-xs font-semibold"
+                      >
+                        Mark Expired
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === subscription.id}
+                        onClick={() => void handleSubscriptionAction(subscription, 'suspend')}
+                        className="px-3.5 py-2 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs font-semibold"
+                      >
+                        Suspend
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
-            {tab === 'restaurants' && (
+            {tab === 'branch' && (
               <div className="space-y-4">
-                {restaurants.map((r) => {
-                  const ownerProfile = profiles.find((p) => p.id === r.owner_id);
-                  return (
-                    <div
-                      key={r.id}
-                      className="bg-white border border-stone-200 rounded-2xl p-6 space-y-4"
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div>
-                          <h2 className="font-display text-xl font-bold text-[#2E1638]">
-                            {r.name} — {r.branch_name}
-                          </h2>
-                          <p className="text-xs text-stone-500">
-                            Slug: <span className="font-mono">{r.slug}</span> · Phones:{' '}
-                            {r.contact_number}
-                            {r.secondary_contact_number ? `, ${r.secondary_contact_number}` : ''}
-                          </p>
-                          <p className="text-xs text-stone-700 mt-1">
-                            Current Owner:{' '}
-                            <strong>
-                              {ownerProfile
-                                ? `${ownerProfile.full_name || ownerProfile.email} (${ownerProfile.email})`
-                                : 'Unassigned'}
-                            </strong>
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-stone-100">
-                        <input
-                          type="email"
-                          value={ownerEmailByRest[r.id] ?? ''}
-                          onChange={(e) =>
-                            setOwnerEmailByRest((prev) => ({ ...prev, [r.id]: e.target.value }))
-                          }
-                          placeholder="Registered owner email to assign…"
-                          className="flex-1 min-w-[220px] px-3 py-2 rounded-lg border border-stone-300 text-sm"
-                        />
-                        <button
-                          type="button"
-                          disabled={busyId === r.id}
-                          onClick={() => void handleAssignOwner(r.id)}
-                          className="px-4 py-2 rounded-lg bg-[#2E1638] text-white text-xs font-semibold"
-                        >
-                          Assign Restaurant Owner
-                        </button>
-                      </div>
+                {!restaurant ? (
+                  <div className="bg-white border border-stone-200 rounded-2xl p-8 text-center text-sm text-stone-500">
+                    Café Durga restaurant record was not found.
+                  </div>
+                ) : (
+                  <div className="bg-white border border-stone-200 rounded-2xl p-6 space-y-4">
+                    <div>
+                      <h2 className="font-display text-xl font-bold text-[#2E1638]">
+                        {CAFE_DURGA_DISPLAY_NAME}
+                      </h2>
+                      <p className="text-xs text-stone-500 mt-1">
+                        Phones: <span className="tabular-nums">{restaurant.contact_number}</span>
+                        {restaurant.secondary_contact_number
+                          ? `, ${restaurant.secondary_contact_number}`
+                          : ''}{' '}
+                        · Address: {restaurant.address}, {restaurant.city}
+                      </p>
+                      <p className="text-xs text-stone-700 mt-2">
+                        Assigned Owner:{' '}
+                        <strong>
+                          {ownerProfile
+                            ? `${ownerProfile.full_name || ownerProfile.email} (${ownerProfile.email})`
+                            : 'Not registered yet — owner may register once at /regsiter_owner'}
+                        </strong>
+                      </p>
                     </div>
-                  );
-                })}
+
+                    <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-stone-100">
+                      <input
+                        type="email"
+                        value={ownerEmailDraft}
+                        onChange={(e) => setOwnerEmailDraft(e.target.value)}
+                        placeholder="Registered owner email to assign or transfer…"
+                        className="flex-1 min-w-[220px] px-3 py-2 rounded-lg border border-stone-300 text-sm"
+                      />
+                      <button
+                        type="button"
+                        disabled={busyId === restaurant.id}
+                        onClick={() => void handleAssignOwner(restaurant.id)}
+                        className="px-4 py-2 rounded-lg bg-[#2E1638] text-white text-xs font-semibold"
+                      >
+                        Assign Café Durga Owner
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -441,7 +448,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigate }) => {
                   <thead>
                     <tr className="border-b border-stone-200 text-left text-xs text-stone-500">
                       <th className="p-4 font-medium">Name</th>
-                      <th className="p-4 font-medium">Email</th>
+                      <th className="p-4 font-medium">Login Identifier</th>
                       <th className="p-4 font-medium">Role</th>
                       <th className="p-4 font-medium">Status</th>
                       <th className="p-4 font-medium text-right">Created</th>
@@ -451,7 +458,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigate }) => {
                     {profiles.map((p) => (
                       <tr key={p.id}>
                         <td className="p-4 font-medium text-stone-900">{p.full_name || '—'}</td>
-                        <td className="p-4 text-stone-700">{p.email}</td>
+                        <td className="p-4 text-stone-700">
+                          {p.role === 'manager' && p.username ? (
+                            <span className="font-mono text-xs text-[#15803D] font-semibold">
+                              @{p.username}
+                            </span>
+                          ) : (
+                            <span>{p.email}</span>
+                          )}
+                        </td>
                         <td className="p-4 font-mono text-xs">{p.role}</td>
                         <td className="p-4 capitalize text-xs">{p.account_status}</td>
                         <td className="p-4 text-right text-xs text-stone-500 tabular-nums">
@@ -472,7 +487,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigate }) => {
                   </p>
                 ) : (
                   auditLogs.map((log) => (
-                    <div key={log.id} className="p-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div
+                      key={log.id}
+                      className="p-4 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
                       <div>
                         <span className="font-mono font-semibold text-[#2E1638]">{log.action}</span>
                         <span className="text-stone-500 ml-2">on {log.target_table}</span>

@@ -4,12 +4,15 @@ import {
   classifyAuthSignInError,
   fetchAndValidateIdentity,
   resolveDashboardRoute,
+  validatePortalRoleAccess,
   type DashboardRoute,
   type IdentityError,
   type IdentityQueryClient,
+  type RoleLoginRoute,
 } from '../lib/authRouting.ts';
+import { invokeManagerUsernameLogin } from '../lib/dataService.ts';
 import { isSupabaseConfigured, requireSupabase, supabase } from '../lib/supabase.ts';
-import type { Profile, RestaurantMember } from '../types.ts';
+import { CAFE_DURGA_SLUG, type Profile, type RestaurantMember, type UserRole } from '../types.ts';
 
 export interface SignInResult {
   profile: Profile;
@@ -28,7 +31,13 @@ interface AuthContextValue {
   authError: IdentityError | null;
   clearAuthError: () => void;
   signIn: (email: string, password: string) => Promise<SignInResult>;
-  sendPasswordReset: (email: string) => Promise<void>;
+  signInForRole: (
+    email: string,
+    password: string,
+    expectedRole: 'super_admin' | 'owner'
+  ) => Promise<SignInResult>;
+  signInManagerWithUsername: (username: string, password: string) => Promise<SignInResult>;
+  sendPasswordReset: (email: string, redirectPath?: RoleLoginRoute) => Promise<void>;
   updatePassword: (newPassword: string) => Promise<void>;
   refreshProfile: () => Promise<void>;
   signOut: () => Promise<void>;
@@ -215,8 +224,79 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [syncSession, clearIdentityState, clearScheduledSync]);
 
-  const signIn = useCallback(
-    async (email: string, password: string): Promise<SignInResult> => {
+  const finishAuthenticatedSession = useCallback(
+    async (
+      client: SupabaseClient,
+      activeSession: Session,
+      activeUser: User,
+      seq: number,
+      expectedRole?: UserRole
+    ): Promise<SignInResult> => {
+      const idClient = createSupabaseIdentityClient(client);
+      const result = await fetchAndValidateIdentity(idClient, {
+        id: activeUser.id,
+        email: activeUser.email,
+      });
+
+      setSchemaNeedsMigration(result.schemaMissing);
+
+      if (!result.ok || !result.profile) {
+        await client.auth.signOut().catch(() => {});
+        clearIdentityState(true);
+        const errObj: IdentityError = result.error ?? {
+          code: 'missing_profile',
+          message: 'Authenticated user does not have a valid public.profiles row.',
+        };
+        setAuthError(errObj);
+        throw new Error(errObj.message);
+      }
+
+      let cafeDurgaOwnerId: string | null | undefined = undefined;
+      if (expectedRole === 'owner') {
+        const { data: restRow } = await client
+          .from('restaurants')
+          .select('owner_id')
+          .eq('slug', CAFE_DURGA_SLUG)
+          .maybeSingle();
+        cafeDurgaOwnerId = (restRow as { owner_id?: string | null } | null)?.owner_id ?? null;
+      }
+
+      const routeRes = expectedRole
+        ? validatePortalRoleAccess(
+            expectedRole,
+            result.profile,
+            result.memberships,
+            cafeDurgaOwnerId
+          )
+        : resolveDashboardRoute(result.profile, result.memberships);
+
+      if (!routeRes.ok) {
+        await client.auth.signOut().catch(() => {});
+        clearIdentityState(true);
+        setAuthError(routeRes.error);
+        throw new Error(routeRes.error.message);
+      }
+
+      if (seq === syncSeqRef.current) {
+        setSession(activeSession);
+        setUser(activeUser);
+        setProfile(result.profile);
+        setMemberships(result.memberships);
+        setAuthError(null);
+        setLoading(false);
+      }
+
+      return {
+        profile: result.profile,
+        memberships: result.memberships,
+        route: routeRes.route,
+      };
+    },
+    [clearIdentityState]
+  );
+
+  const performEmailSignIn = useCallback(
+    async (email: string, password: string, expectedRole?: UserRole): Promise<SignInResult> => {
       if (!isSupabaseConfigured) {
         const envErr: IdentityError = {
           code: 'missing_env',
@@ -254,61 +334,86 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           throw new Error(noSessionErr.message);
         }
 
-        const idClient = createSupabaseIdentityClient(client);
-        const result = await fetchAndValidateIdentity(idClient, {
-          id: data.user.id,
-          email: data.user.email,
+        return await finishAuthenticatedSession(client, data.session, data.user, seq, expectedRole);
+      } finally {
+        signingInRef.current = false;
+      }
+    },
+    [clearScheduledSync, finishAuthenticatedSession]
+  );
+
+  const signIn = useCallback(
+    async (email: string, password: string): Promise<SignInResult> =>
+      performEmailSignIn(email, password),
+    [performEmailSignIn]
+  );
+
+  const signInForRole = useCallback(
+    async (
+      email: string,
+      password: string,
+      expectedRole: 'super_admin' | 'owner'
+    ): Promise<SignInResult> => performEmailSignIn(email, password, expectedRole),
+    [performEmailSignIn]
+  );
+
+  const signInManagerWithUsername = useCallback(
+    async (username: string, password: string): Promise<SignInResult> => {
+      if (!isSupabaseConfigured) {
+        const envErr: IdentityError = {
+          code: 'missing_env',
+          message:
+            'Supabase environment variables (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY) are missing.',
+        };
+        setAuthError(envErr);
+        throw new Error(envErr.message);
+      }
+
+      const client = requireSupabase();
+      clearScheduledSync();
+      signingInRef.current = true;
+      const seq = ++syncSeqRef.current;
+      setAuthError(null);
+
+      try {
+        const tokens = await invokeManagerUsernameLogin({ username, password });
+        const { data, error } = await client.auth.setSession({
+          access_token: tokens.access_token,
+          refresh_token: tokens.refresh_token,
         });
 
-        setSchemaNeedsMigration(result.schemaMissing);
-
-        if (!result.ok || !result.profile) {
-          await client.auth.signOut().catch(() => {});
-          clearIdentityState(true);
-          const errObj: IdentityError = result.error ?? {
-            code: 'missing_profile',
-            message: 'Authenticated user does not have a valid public.profiles row.',
+        if (error || !data.session || !data.user) {
+          const errObj: IdentityError = {
+            code: 'invalid_credentials',
+            message: error?.message || 'Unable to establish manager session.',
           };
           setAuthError(errObj);
           throw new Error(errObj.message);
         }
 
-        const routeRes = resolveDashboardRoute(result.profile, result.memberships);
-        if (!routeRes.ok) {
-          await client.auth.signOut().catch(() => {});
-          clearIdentityState(true);
-          setAuthError(routeRes.error);
-          throw new Error(routeRes.error.message);
-        }
-
-        if (seq === syncSeqRef.current) {
-          setSession(data.session);
-          setUser(data.user);
-          setProfile(result.profile);
-          setMemberships(result.memberships);
-          setAuthError(null);
-          setLoading(false);
-        }
-
-        return {
-          profile: result.profile,
-          memberships: result.memberships,
-          route: routeRes.route,
-        };
+        return await finishAuthenticatedSession(client, data.session, data.user, seq, 'manager');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Invalid manager username or password.';
+        setAuthError({ code: 'invalid_credentials', message: msg });
+        throw err instanceof Error ? err : new Error(msg);
       } finally {
         signingInRef.current = false;
       }
     },
-    [clearIdentityState, clearScheduledSync]
+    [clearScheduledSync, finishAuthenticatedSession]
   );
 
-  const sendPasswordReset = useCallback(async (email: string) => {
-    const client = requireSupabase();
-    const { error } = await client.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
-      redirectTo: typeof window !== 'undefined' ? `${window.location.origin}/login` : undefined,
-    });
-    if (error) throw new Error(error.message || 'Failed to send reset link.');
-  }, []);
+  const sendPasswordReset = useCallback(
+    async (email: string, redirectPath: RoleLoginRoute = '/owner-login') => {
+      const client = requireSupabase();
+      const { error } = await client.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
+        redirectTo:
+          typeof window !== 'undefined' ? `${window.location.origin}${redirectPath}` : undefined,
+      });
+      if (error) throw new Error(error.message || 'Failed to send reset link.');
+    },
+    []
+  );
 
   const updatePassword = useCallback(async (newPassword: string) => {
     const client = requireSupabase();
@@ -362,6 +467,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         authError,
         clearAuthError,
         signIn,
+        signInForRole,
+        signInManagerWithUsername,
         sendPasswordReset,
         updatePassword,
         refreshProfile,

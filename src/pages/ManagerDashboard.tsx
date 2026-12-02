@@ -13,8 +13,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import {
-  createOrAssignManager,
-  fetchAccessibleRestaurants,
+  createCafeDurgaManager,
+  fetchCafeDurgaRestaurant,
   fetchMenuCategories,
   fetchMenuItems,
   fetchRestaurantManagers,
@@ -22,10 +22,17 @@ import {
   fetchRestaurantReviews,
   managerUpdateMenuItem,
   subscribeToRestaurantOrders,
-  updateManagerMember,
+  toggleCafeDurgaManagerStatus,
   updateOrderWorkflow,
 } from '../lib/dataService.ts';
 import {
+  dashboardRouteForRole,
+  hasActiveCafeDurgaMembership,
+  validateManagerCreationInput,
+} from '../lib/authRouting.ts';
+import {
+  CAFE_DURGA_DISPLAY_NAME,
+  CAFE_DURGA_SLUG,
   DEFAULT_MANAGER_PERMISSIONS,
   formatDateTimeIN,
   formatINR,
@@ -80,8 +87,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
 
   // Team creation (only when can_manage_managers === true)
   const [newMgrName, setNewMgrName] = useState<string>('');
-  const [newMgrEmail, setNewMgrEmail] = useState<string>('');
+  const [newMgrUsername, setNewMgrUsername] = useState<string>('');
   const [newMgrPassword, setNewMgrPassword] = useState<string>('');
+  const [newMgrConfirmPassword, setNewMgrConfirmPassword] = useState<string>('');
   const [newMgrPhone, setNewMgrPhone] = useState<string>('');
 
   const showToast = useCallback((type: 'ok' | 'err', text: string) => {
@@ -91,37 +99,37 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
     }, 4500);
   }, []);
 
+  const isAuthorizedManager =
+    profile?.role === 'manager' &&
+    profile.account_status === 'active' &&
+    hasActiveCafeDurgaMembership(memberships, 'manager');
+
   const activeMembership = useMemo(
-    () => memberships.find((m) => m.is_active) ?? null,
+    () =>
+      memberships.find(
+        (m) =>
+          m.is_active &&
+          m.member_role === 'manager' &&
+          (!m.restaurant?.slug || m.restaurant.slug === CAFE_DURGA_SLUG)
+      ) ?? null,
     [memberships]
   );
 
   const permissions: ManagerPermissions = useMemo(() => {
-    if (profile?.role === 'owner' || profile?.role === 'super_admin') {
-      return {
-        can_edit_prices: true,
-        can_edit_items: true,
-        can_complete_orders: true,
-        can_view_analytics: true,
-        can_manage_managers: true,
-      };
-    }
     return {
       ...DEFAULT_MANAGER_PERMISSIONS,
       ...(activeMembership?.permissions ?? {}),
     };
-  }, [profile?.role, activeMembership]);
+  }, [activeMembership]);
 
   const loadWorkspace = useCallback(async () => {
-    if (!isConfigured || !profile) {
+    if (!isConfigured || !isAuthorizedManager) {
       setLoadingData(false);
       return;
     }
     setLoadingData(true);
     try {
-      const rests = await fetchAccessibleRestaurants();
-      const target =
-        rests.find((r) => r.id === activeMembership?.restaurant_id) ?? rests[0] ?? null;
+      const target = await fetchCafeDurgaRestaurant();
       setRestaurant(target);
       if (!target) {
         setLoadingData(false);
@@ -148,13 +156,15 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
     } finally {
       setLoadingData(false);
     }
-  }, [isConfigured, profile, activeMembership?.restaurant_id, permissions.can_manage_managers, showToast]);
+  }, [isConfigured, isAuthorizedManager, permissions.can_manage_managers, showToast]);
 
   useEffect(() => {
-    if (!authLoading && profile) {
+    if (!authLoading && isAuthorizedManager) {
       void loadWorkspace();
+    } else if (!authLoading) {
+      setLoadingData(false);
     }
-  }, [authLoading, profile, loadWorkspace]);
+  }, [authLoading, isAuthorizedManager, loadWorkspace]);
 
   // Realtime order updates
   useEffect(() => {
@@ -188,6 +198,10 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
   }, [items, menuSearch]);
 
   const handleStatusUpdate = async (order: Order, nextStatus: OrderStatus) => {
+    if (!permissions.can_manage_orders || !permissions.can_update_order_status) {
+      showToast('err', 'Order status updates are disabled for your manager account.');
+      return;
+    }
     if (nextStatus === 'completed' && !permissions.can_complete_orders) {
       showToast('err', 'Completing orders requires Owner permission (can_complete_orders).');
       return;
@@ -211,6 +225,10 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
   };
 
   const handleSaveNote = async (order: Order) => {
+    if (!permissions.can_manage_orders) {
+      showToast('err', 'Order management permission is disabled for your account.');
+      return;
+    }
     setUpdatingOrder(true);
     try {
       await updateOrderWorkflow({
@@ -266,23 +284,33 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
   const handleAddPeerManager = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!restaurant || !permissions.can_manage_managers) return;
+    const validation = validateManagerCreationInput({
+      fullName: newMgrName,
+      username: newMgrUsername,
+      password: newMgrPassword,
+      confirmPassword: newMgrConfirmPassword,
+    });
+    if (!validation.ok) {
+      showToast('err', validation.error);
+      return;
+    }
     try {
-      await createOrAssignManager({
-        restaurantId: restaurant.id,
-        email: newMgrEmail,
-        password: newMgrPassword || undefined,
-        displayName: newMgrName,
-        contactPhone: newMgrPhone,
+      await createCafeDurgaManager({
+        fullName: newMgrName,
+        username: validation.username,
+        password: newMgrPassword,
+        confirmPassword: newMgrConfirmPassword,
+        phone: newMgrPhone,
         permissions: { ...DEFAULT_MANAGER_PERMISSIONS },
-        isActive: true,
       });
       const fresh = await fetchRestaurantManagers(restaurant.id);
       setManagers(fresh);
       setNewMgrName('');
-      setNewMgrEmail('');
+      setNewMgrUsername('');
       setNewMgrPassword('');
+      setNewMgrConfirmPassword('');
       setNewMgrPhone('');
-      showToast('ok', 'Team manager added.');
+      showToast('ok', `Team manager @${validation.username} added.`);
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Unable to add manager.');
     }
@@ -308,12 +336,66 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
     return (
       <div className="min-h-screen bg-[#FAF9F6] flex flex-col items-center justify-center p-6 text-center space-y-4">
         <h1 className="font-display text-2xl font-bold text-[#2E1638]">Manager Sign-In Required</h1>
+        <p className="text-sm text-stone-600 max-w-md">
+          Sign in with your {CAFE_DURGA_DISPLAY_NAME} manager username and password.
+        </p>
         <button
           type="button"
-          onClick={() => onNavigate('/login')}
+          onClick={() => onNavigate('/manager_login')}
+          className="px-5 py-2.5 rounded-xl bg-[#15803D] text-white text-sm font-semibold"
+        >
+          Go to Manager Login
+        </button>
+      </div>
+    );
+  }
+
+  if (profile.role !== 'manager') {
+    return (
+      <div className="min-h-screen bg-[#FAF9F6] flex flex-col items-center justify-center p-6 text-center space-y-4">
+        <h1 className="font-display text-2xl font-bold text-[#2E1638]">Manager Portal Only</h1>
+        <p className="text-sm text-stone-600 max-w-md">
+          You are signed in with the <strong>{profile.role}</strong> role. Please open your own
+          dashboard instead.
+        </p>
+        <div className="flex flex-wrap justify-center gap-2">
+          <button
+            type="button"
+            onClick={() => onNavigate(dashboardRouteForRole(profile.role))}
+            className="px-5 py-2.5 rounded-xl bg-[#2E1638] text-white text-sm font-semibold"
+          >
+            Open My Dashboard
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void signOut().then(() => onNavigate('/manager_login'));
+            }}
+            className="px-5 py-2.5 rounded-xl border border-stone-300 bg-white text-sm font-semibold"
+          >
+            Sign Out
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isAuthorizedManager) {
+    return (
+      <div className="min-h-screen bg-[#FAF9F6] flex flex-col items-center justify-center p-6 text-center space-y-4">
+        <h1 className="font-display text-2xl font-bold text-[#2E1638]">Manager Access Inactive</h1>
+        <p className="text-sm text-stone-600 max-w-md">
+          Your manager access for {CAFE_DURGA_DISPLAY_NAME} is currently inactive or revoked. Please
+          contact the Café Durga Owner.
+        </p>
+        <button
+          type="button"
+          onClick={() => {
+            void signOut().then(() => onNavigate('/manager_login'));
+          }}
           className="px-5 py-2.5 rounded-xl bg-[#2E1638] text-white text-sm font-semibold"
         >
-          Go to Staff Login
+          Return to Manager Login
         </button>
       </div>
     );
@@ -384,13 +466,17 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
         </nav>
 
         <div className="p-4 border-t border-white/10 space-y-3 text-xs">
+          <div className="text-purple-200/80 font-mono truncate">
+            {profile.username ? `@${profile.username}` : profile.full_name}
+          </div>
           <div className="space-y-1">
             <p className="text-purple-200/70 flex items-center gap-1.5 font-semibold">
               <Shield className="w-3.5 h-3.5 text-[#FACC15]" />
               Active Permissions
             </p>
             <ul className="text-[11px] text-purple-100/80 space-y-0.5">
-              <li>• Accept / Reject / Kitchen Status</li>
+              {permissions.can_manage_orders && <li>• View &amp; Manage Orders</li>}
+              {permissions.can_update_order_status && <li>• Update Kitchen Status</li>}
               <li>• Menu Stock Toggle</li>
               {permissions.can_complete_orders && <li>• Complete Orders</li>}
               {permissions.can_edit_items && <li>• Edit Dish Details</li>}
@@ -412,7 +498,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
             <button
               type="button"
               onClick={() => {
-                void signOut().then(() => onNavigate('/login'));
+                void signOut().then(() => onNavigate('/manager_login'));
               }}
               aria-label="Sign out"
               className="p-2 rounded-lg bg-white/10 hover:bg-red-500/30 text-white"
@@ -579,7 +665,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
                               ] as OrderStatus[]
                             ).map((st) => {
                               const locked =
-                                st === 'completed' && !permissions.can_complete_orders;
+                                !permissions.can_manage_orders ||
+                                !permissions.can_update_order_status ||
+                                (st === 'completed' && !permissions.can_complete_orders);
                               return (
                                 <button
                                   key={st}
@@ -588,7 +676,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
                                   onClick={() => void handleStatusUpdate(selectedOrder, st)}
                                   title={
                                     locked
-                                      ? 'Owner permission (can_complete_orders) required'
+                                      ? 'Owner permission required for this order action'
                                       : undefined
                                   }
                                   className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold border ${
@@ -864,37 +952,60 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
                 <h1 className="font-display text-3xl font-bold text-[#2E1638]">Team Managers</h1>
                 <form
                   onSubmit={handleAddPeerManager}
-                  className="bg-white border border-stone-200 rounded-2xl p-5 grid grid-cols-1 md:grid-cols-4 gap-3 items-end"
+                  className="bg-white border border-stone-200 rounded-2xl p-5 grid grid-cols-1 md:grid-cols-5 gap-3 items-end"
                 >
                   <div>
-                    <label className="block text-xs font-medium text-stone-600 mb-1">Name *</label>
+                    <label className="block text-xs font-medium text-stone-600 mb-1">
+                      Full Name *
+                    </label>
                     <input
                       type="text"
                       required
+                      minLength={2}
                       value={newMgrName}
                       onChange={(e) => setNewMgrName(e.target.value)}
                       className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-stone-600 mb-1">Email *</label>
+                    <label className="block text-xs font-medium text-stone-600 mb-1">
+                      Unique Username *
+                    </label>
                     <input
-                      type="email"
+                      type="text"
                       required
-                      value={newMgrEmail}
-                      onChange={(e) => setNewMgrEmail(e.target.value)}
+                      autoCapitalize="none"
+                      value={newMgrUsername}
+                      onChange={(e) => setNewMgrUsername(e.target.value)}
+                      placeholder="e.g., rohan.desk"
+                      className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-stone-600 mb-1">
+                      Password *
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={newMgrPassword}
+                      onChange={(e) => setNewMgrPassword(e.target.value)}
+                      placeholder="Min. 8 chars"
                       className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm"
                     />
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-stone-600 mb-1">
-                      Password
+                      Confirm Password *
                     </label>
                     <input
                       type="password"
-                      minLength={6}
-                      value={newMgrPassword}
-                      onChange={(e) => setNewMgrPassword(e.target.value)}
+                      required
+                      minLength={8}
+                      value={newMgrConfirmPassword}
+                      onChange={(e) => setNewMgrConfirmPassword(e.target.value)}
+                      placeholder="Re-enter password"
                       className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm"
                     />
                   </div>
@@ -904,7 +1015,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
                       value={newMgrPhone}
                       onChange={(e) => setNewMgrPhone(e.target.value)}
                       placeholder="Phone"
-                      className="flex-1 px-3 py-2 rounded-lg border border-stone-300 text-sm"
+                      className="flex-1 px-3 py-2 rounded-lg border border-stone-300 text-sm tabular-nums"
                     />
                     <button
                       type="submit"
@@ -924,19 +1035,31 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
                           <p className="font-semibold text-sm text-stone-900">
                             {m.display_name || m.profile?.full_name}
                           </p>
-                          <p className="text-xs text-stone-500">{m.profile?.email}</p>
+                          <p className="text-xs text-stone-500 font-mono">
+                            {m.profile?.username ? `@${m.profile.username}` : m.profile?.email}
+                          </p>
                         </div>
                         <button
                           type="button"
+                          disabled={m.user_id === profile.id}
                           onClick={() =>
-                            void updateManagerMember(m.id, { is_active: !m.is_active }).then(
-                              (updated) =>
+                            void toggleCafeDurgaManagerStatus({
+                              memberId: m.id,
+                              isActive: !m.is_active,
+                            })
+                              .then((updated) =>
                                 setManagers((prev) =>
                                   prev.map((row) => (row.id === updated.id ? updated : row))
                                 )
-                            )
+                              )
+                              .catch((err) =>
+                                showToast(
+                                  'err',
+                                  err instanceof Error ? err.message : 'Unable to update status.'
+                                )
+                              )
                           }
-                          className={`px-3 py-1 rounded-lg text-xs font-semibold border ${
+                          className={`px-3 py-1 rounded-lg text-xs font-semibold border disabled:opacity-50 ${
                             m.is_active
                               ? 'bg-emerald-50 border-emerald-200 text-[#15803D]'
                               : 'bg-stone-100 border-stone-200 text-stone-500'
