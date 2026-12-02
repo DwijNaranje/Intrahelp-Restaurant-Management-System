@@ -1,59 +1,96 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
-import { isSupabaseConfigured, requireSupabase, supabase } from '../lib/supabase.ts';
-import type { Profile } from '../types.ts';
+import {
+  isSchemaNotInitializedError,
+  isSupabaseConfigured,
+  requireSupabase,
+  supabase,
+} from '../lib/supabase.ts';
+import type { Profile, RestaurantMember } from '../types.ts';
 
 interface AuthContextValue {
   session: Session | null;
   user: User | null;
   profile: Profile | null;
+  memberships: RestaurantMember[];
   loading: boolean;
   isConfigured: boolean;
-  signIn: (email: string, password: string) => Promise<{ profile: Profile | null }>;
-  signUp: (params: {
-    email: string;
-    password: string;
-    fullName: string;
-    phone: string;
-  }) => Promise<{ requiresEmailConfirmation: boolean; profile: Profile | null }>;
+  schemaNeedsMigration: boolean;
+  signIn: (email: string, password: string) => Promise<{
+    profile: Profile | null;
+    memberships: RestaurantMember[];
+  }>;
   sendPasswordReset: (email: string) => Promise<void>;
   updatePassword: (newPassword: string) => Promise<void>;
-  updateOwnProfile: (updates: { full_name: string; phone: string }) => Promise<Profile>;
-  refreshProfile: () => Promise<Profile | null>;
+  refreshProfile: () => Promise<void>;
   signOut: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-async function loadProfileRow(userId: string): Promise<Profile | null> {
-  if (!supabase) return null;
-  const { data, error } = await supabase
+async function loadIdentity(userId: string): Promise<{
+  profile: Profile | null;
+  memberships: RestaurantMember[];
+  schemaMissing: boolean;
+}> {
+  if (!supabase) return { profile: null, memberships: [], schemaMissing: false };
+
+  const { data: profData, error: profErr } = await supabase
     .from('profiles')
     .select('*')
     .eq('id', userId)
     .maybeSingle();
 
-  if (error) {
-    console.error('Failed to fetch user profile:', error.message);
-    return null;
+  if (profErr) {
+    if (isSchemaNotInitializedError(profErr)) {
+      return { profile: null, memberships: [], schemaMissing: true };
+    }
+    return { profile: null, memberships: [], schemaMissing: false };
   }
-  return (data as Profile | null) ?? null;
+
+  const { data: memData } = await supabase
+    .from('restaurant_members')
+    .select('*, restaurant:restaurants(id, name, branch_name, slug)')
+    .eq('user_id', userId)
+    .eq('is_active', true);
+
+  return {
+    profile: (profData as Profile | null) ?? null,
+    memberships: (memData as RestaurantMember[] | null) ?? [],
+    schemaMissing: false,
+  };
 }
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [session, setSession] = useState<Session | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [memberships, setMemberships] = useState<RestaurantMember[]>([]);
+  const [schemaNeedsMigration, setSchemaNeedsMigration] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(isSupabaseConfigured);
 
   const syncSession = useCallback(async (nextSession: Session | null) => {
-    setSession(nextSession);
-    setUser(nextSession?.user ?? null);
     if (nextSession?.user) {
-      const p = await loadProfileRow(nextSession.user.id);
-      setProfile(p);
+      const idData = await loadIdentity(nextSession.user.id);
+      setSchemaNeedsMigration(idData.schemaMissing);
+      if (idData.profile && idData.profile.account_status !== 'active') {
+        if (supabase) await supabase.auth.signOut();
+        setSession(null);
+        setUser(null);
+        setProfile(null);
+        setMemberships([]);
+        setLoading(false);
+        return;
+      }
+      setSession(nextSession);
+      setUser(nextSession.user);
+      setProfile(idData.profile);
+      setMemberships(idData.memberships);
     } else {
+      setSession(null);
+      setUser(null);
       setProfile(null);
+      setMemberships([]);
     }
     setLoading(false);
   }, []);
@@ -63,24 +100,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setLoading(false);
       return;
     }
-
     let mounted = true;
 
     supabase.auth
       .getSession()
       .then(({ data }) => {
-        if (mounted) {
-          void syncSession(data.session ?? null);
-        }
+        if (mounted) void syncSession(data.session ?? null);
       })
       .catch(() => {
         if (mounted) setLoading(false);
       });
 
     const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      if (mounted) {
-        void syncSession(nextSession);
-      }
+      if (mounted) void syncSession(nextSession);
     });
 
     return () => {
@@ -98,112 +130,61 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (error) {
       throw new Error(error.message || 'Invalid email or password.');
     }
-    const loadedProfile = data.user ? await loadProfileRow(data.user.id) : null;
-    if (loadedProfile && loadedProfile.account_status !== 'active') {
-      await client.auth.signOut();
+
+    const idData = data.user
+      ? await loadIdentity(data.user.id)
+      : { profile: null, memberships: [], schemaMissing: false };
+    setSchemaNeedsMigration(idData.schemaMissing);
+
+    if (idData.schemaMissing) {
       throw new Error(
-        `Your account is currently ${loadedProfile.account_status}. Please contact Intrahelp support.`
+        'Signed in, but the Café Durga database migrations have not been executed yet. Run 001 through 004 in your Supabase SQL Editor first.'
       );
     }
+
+    if (idData.profile && idData.profile.account_status !== 'active') {
+      await client.auth.signOut();
+      throw new Error(
+        `Your account is currently ${idData.profile.account_status}. Please contact the restaurant owner or administrator.`
+      );
+    }
+
     setSession(data.session ?? null);
     setUser(data.user ?? null);
-    setProfile(loadedProfile);
-    return { profile: loadedProfile };
+    setProfile(idData.profile);
+    setMemberships(idData.memberships);
+    return { profile: idData.profile, memberships: idData.memberships };
   }, []);
-
-  const signUp = useCallback(
-    async (params: { email: string; password: string; fullName: string; phone: string }) => {
-      const client = requireSupabase();
-      const { data, error } = await client.auth.signUp({
-        email: params.email.trim().toLowerCase(),
-        password: params.password,
-        options: {
-          data: {
-            full_name: params.fullName.trim(),
-            phone: params.phone.trim(),
-          },
-          emailRedirectTo:
-            typeof window !== 'undefined' ? `${window.location.origin}/login` : undefined,
-        },
-      });
-      if (error) {
-        throw new Error(error.message || 'Could not create your account.');
-      }
-
-      if (!data.session) {
-        return { requiresEmailConfirmation: true, profile: null };
-      }
-
-      // Profile is created automatically via the handle_new_user database trigger
-      let loadedProfile = data.user ? await loadProfileRow(data.user.id) : null;
-      if (!loadedProfile && data.user) {
-        await new Promise((r) => setTimeout(r, 350));
-        loadedProfile = await loadProfileRow(data.user.id);
-      }
-
-      setSession(data.session);
-      setUser(data.user ?? null);
-      setProfile(loadedProfile);
-      return { requiresEmailConfirmation: false, profile: loadedProfile };
-    },
-    []
-  );
 
   const sendPasswordReset = useCallback(async (email: string) => {
     const client = requireSupabase();
     const { error } = await client.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
       redirectTo: typeof window !== 'undefined' ? `${window.location.origin}/login` : undefined,
     });
-    if (error) {
-      throw new Error(error.message || 'Failed to send password reset email.');
-    }
+    if (error) throw new Error(error.message || 'Failed to send reset link.');
   }, []);
 
   const updatePassword = useCallback(async (newPassword: string) => {
     const client = requireSupabase();
     const { error } = await client.auth.updateUser({ password: newPassword });
-    if (error) {
-      throw new Error(error.message || 'Failed to update password.');
-    }
+    if (error) throw new Error(error.message || 'Failed to update password.');
   }, []);
 
-  const updateOwnProfile = useCallback(
-    async (updates: { full_name: string; phone: string }): Promise<Profile> => {
-      const client = requireSupabase();
-      if (!user) throw new Error('You must be signed in to update your profile.');
-      const { data, error } = await client
-        .from('profiles')
-        .update({
-          full_name: updates.full_name.trim(),
-          phone: updates.phone.trim(),
-        })
-        .eq('id', user.id)
-        .select('*')
-        .single();
-      if (error || !data) {
-        throw new Error(error?.message || 'Failed to update profile.');
-      }
-      const nextProfile = data as Profile;
-      setProfile(nextProfile);
-      return nextProfile;
-    },
-    [user]
-  );
-
   const refreshProfile = useCallback(async () => {
-    if (!user) return null;
-    const next = await loadProfileRow(user.id);
-    setProfile(next);
-    return next;
+    if (!user) return;
+    const idData = await loadIdentity(user.id);
+    setSchemaNeedsMigration(idData.schemaMissing);
+    setProfile(idData.profile);
+    setMemberships(idData.memberships);
   }, [user]);
 
   const signOut = useCallback(async () => {
-    if (supabase) {
-      await supabase.auth.signOut();
-    }
+    if (supabase) await supabase.auth.signOut();
     setSession(null);
     setUser(null);
     setProfile(null);
+    setMemberships([]);
+    setSchemaNeedsMigration(false);
   }, []);
 
   return (
@@ -212,13 +193,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         session,
         user,
         profile,
+        memberships,
         loading,
         isConfigured: isSupabaseConfigured,
+        schemaNeedsMigration,
         signIn,
-        signUp,
         sendPasswordReset,
         updatePassword,
-        updateOwnProfile,
         refreshProfile,
         signOut,
       }}

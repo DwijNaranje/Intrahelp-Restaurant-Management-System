@@ -1,4 +1,13 @@
 import QRCode from 'qrcode';
+import { buildTableMenuPath } from './whatsapp.ts';
+
+export function getAbsoluteTableUrl(slug: string, tableNumber: number, qrVersion?: number): string {
+  const origin =
+    typeof window !== 'undefined' && window.location.origin
+      ? window.location.origin
+      : 'https://cafedurga.app';
+  return `${origin}${buildTableMenuPath(slug, tableNumber, qrVersion)}`;
+}
 
 export async function generateQrDataUrl(url: string, width = 320): Promise<string> {
   return QRCode.toDataURL(url, {
@@ -6,80 +15,81 @@ export async function generateQrDataUrl(url: string, width = 320): Promise<strin
     margin: 2,
     errorCorrectionLevel: 'M',
     color: {
-      dark: '#0f172a',
-      light: '#ffffff',
+      dark: '#2E1638',
+      light: '#FFFFFF',
     },
   });
 }
 
-// Generates a crisp printable PNG card containing Restaurant Name + QR Code + Table Label
-export async function generateLabeledQrCardPng(params: {
+export async function downloadTableQrCard(params: {
   restaurantName: string;
+  branchName: string;
   tableName: string;
+  tableNumber: number;
   url: string;
-}): Promise<string> {
-  const qrDataUrl = await generateQrDataUrl(params.url, 520);
+}): Promise<void> {
+  const qrImgSrc = await generateQrDataUrl(params.url, 440);
   const canvas = document.createElement('canvas');
-  canvas.width = 680;
-  canvas.height = 880;
+  canvas.width = 640;
+  canvas.height = 840;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return qrDataUrl;
+  if (!ctx) return;
 
-  // Clean card background
-  ctx.fillStyle = '#ffffff';
+  // Clean light card background with deep Café Durga plum header
+  ctx.fillStyle = '#FAF9F6';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // Subtle hairline frame
-  ctx.strokeStyle = '#cbd5e1';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(20, 20, canvas.width - 40, canvas.height - 40);
+  ctx.fillStyle = '#2E1638';
+  ctx.fillRect(0, 0, canvas.width, 168);
 
-  // Top emerald accent bar
-  ctx.fillStyle = '#15803d';
-  ctx.fillRect(20, 20, canvas.width - 40, 14);
+  // Yellow-gold accent rule
+  ctx.fillStyle = '#EAB308';
+  ctx.fillRect(0, 168, canvas.width, 6);
 
-  // Restaurant Name
-  ctx.fillStyle = '#0f172a';
-  ctx.font = '700 34px "Plus Jakarta Sans", sans-serif';
+  ctx.fillStyle = '#FACC15';
+  ctx.font = 'bold 38px Georgia, serif';
   ctx.textAlign = 'center';
-  ctx.fillText(params.restaurantName.slice(0, 32), canvas.width / 2, 102);
+  ctx.fillText(params.restaurantName, canvas.width / 2, 74);
 
-  // Subtitle
-  ctx.fillStyle = '#475569';
-  ctx.font = '500 20px "DM Sans", sans-serif';
-  ctx.fillText('Scan to view digital menu & order', canvas.width / 2, 140);
+  ctx.fillStyle = '#F3E8FF';
+  ctx.font = '500 20px sans-serif';
+  ctx.fillText(params.branchName || 'Hinjawadi Branch, Pune', canvas.width / 2, 114);
 
-  // QR Image
+  ctx.fillStyle = '#86EFAC';
+  ctx.font = '600 18px sans-serif';
+  ctx.fillText('SCAN TO VIEW DIGITAL MENU & ORDER', canvas.width / 2, 148);
+
+  // Table title
+  ctx.fillStyle = '#15803D';
+  ctx.font = 'bold 34px sans-serif';
+  ctx.fillText(params.tableName, canvas.width / 2, 232);
+
+  // Draw QR code inside clean white frame
   await new Promise<void>((resolve) => {
     const img = new Image();
     img.onload = () => {
-      ctx.drawImage(img, 90, 175, 500, 500);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(100, 260, 440, 440);
+      ctx.strokeStyle = '#E7E5E4';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(100, 260, 440, 440);
+      ctx.drawImage(img, 112, 272, 416, 416);
       resolve();
     };
     img.onerror = () => resolve();
-    img.src = qrDataUrl;
+    img.src = qrImgSrc;
   });
 
-  // Table Label Box
-  ctx.fillStyle = '#0f172a';
-  ctx.fillRect(140, 710, 400, 74);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '700 32px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(params.tableName, canvas.width / 2, 758);
+  ctx.fillStyle = '#44403C';
+  ctx.font = '600 20px sans-serif';
+  ctx.fillText('1. Scan QR   •   2. Add Dishes   •   3. Order on WhatsApp', canvas.width / 2, 754);
 
-  // Footer
-  ctx.fillStyle = '#64748b';
-  ctx.font = '500 16px "DM Sans", sans-serif';
-  ctx.fillText('Powered by Intrahelp', canvas.width / 2, 830);
+  ctx.fillStyle = '#78716C';
+  ctx.font = '400 15px monospace';
+  ctx.fillText(`Table ${String(params.tableNumber).padStart(2, '0')} · Powered by Intrahelp`, canvas.width / 2, 796);
 
-  return canvas.toDataURL('image/png');
-}
-
-export function triggerFileDownload(dataUrl: string, filename: string) {
   const link = document.createElement('a');
-  link.href = dataUrl;
-  link.download = filename;
-  document.body.appendChild(link);
+  link.download = `cafe-durga-table-${String(params.tableNumber).padStart(2, '0')}-qr.png`;
+  link.href = canvas.toDataURL('image/png');
   link.click();
-  document.body.removeChild(link);
 }

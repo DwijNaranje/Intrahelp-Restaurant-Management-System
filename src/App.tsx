@@ -1,126 +1,115 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AuthProvider, useAuth } from './context/AuthContext.tsx';
-import { LandingPage } from './pages/LandingPage.tsx';
-import { AuthPage } from './pages/AuthPage.tsx';
-import { OnboardingWizard } from './pages/OnboardingWizard.tsx';
+import { AuthProvider } from './context/AuthContext.tsx';
+import { CartProvider } from './context/CartContext.tsx';
+import { HomePage } from './pages/HomePage.tsx';
+import { MenuPage } from './pages/MenuPage.tsx';
+import { CartPage } from './pages/CartPage.tsx';
+import { OrderTrackingPage } from './pages/OrderTrackingPage.tsx';
+import { OrderHistoryPage } from './pages/OrderHistoryPage.tsx';
+import { ReviewsPage } from './pages/ReviewsPage.tsx';
+import { LoginPage } from './pages/LoginPage.tsx';
 import { OwnerDashboard } from './pages/OwnerDashboard.tsx';
-import { PublicMenuPage } from './pages/PublicMenuPage.tsx';
+import { ManagerDashboard } from './pages/ManagerDashboard.tsx';
 import { AdminPortal } from './pages/AdminPortal.tsx';
 
-function parseRoute(pathname: string, search: string) {
-  const cleanPath = pathname.replace(/\/+$/, '') || '/';
-  const params = new URLSearchParams(search);
+interface RouteState {
+  pathname: string;
+  search: string;
+}
 
-  const menuMatch = cleanPath.match(/^\/menu\/([^/]+)$/);
-  if (menuMatch) {
-    return {
-      page: 'public-menu' as const,
-      slug: decodeURIComponent(menuMatch[1]),
-      tableParam: params.get('table'),
-    };
+function getCurrentRoute(): RouteState {
+  if (typeof window === 'undefined') {
+    return { pathname: '/', search: '' };
   }
-
-  if (cleanPath === '/login') return { page: 'login' as const };
-  if (cleanPath === '/register') return { page: 'register' as const };
-  if (cleanPath === '/admin-login') return { page: 'admin-login' as const };
-  if (cleanPath === '/onboarding') return { page: 'onboarding' as const };
-  if (cleanPath === '/dashboard') return { page: 'dashboard' as const };
-  if (cleanPath === '/admin') return { page: 'admin' as const };
-
-  return { page: 'landing' as const };
+  return {
+    pathname: window.location.pathname || '/',
+    search: window.location.search || '',
+  };
 }
 
 const RouterShell: React.FC = () => {
-  const { user, profile, loading, isConfigured } = useAuth();
-  const [locationState, setLocationState] = useState(() => ({
-    pathname: window.location.pathname,
-    search: window.location.search,
-  }));
+  const [route, setRoute] = useState<RouteState>(getCurrentRoute);
 
   const navigate = useCallback((to: string) => {
+    if (typeof window === 'undefined') return;
     const url = new URL(to, window.location.origin);
-    window.history.pushState({}, '', `${url.pathname}${url.search}`);
-    setLocationState({ pathname: url.pathname, search: url.search });
+    const nextPath = url.pathname || '/';
+    const nextSearch = url.search || '';
+    if (nextPath !== window.location.pathname || nextSearch !== window.location.search) {
+      window.history.pushState({}, '', `${nextPath}${nextSearch}`);
+    }
+    setRoute({ pathname: nextPath, search: nextSearch });
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
 
   useEffect(() => {
-    const onPopState = () => {
-      setLocationState({
-        pathname: window.location.pathname,
-        search: window.location.search,
-      });
-    };
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    const onPop = () => setRoute(getCurrentRoute());
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
   }, []);
 
-  const route = parseRoute(locationState.pathname, locationState.search);
+  const path = route.pathname.replace(/\/+$/, '') || '/';
+  const params = new URLSearchParams(route.search);
 
-  if (route.page === 'public-menu') {
+  if (path === '/') {
+    return <HomePage onNavigate={navigate} />;
+  }
+
+  if (path === '/menu') {
     return (
-      <PublicMenuPage
-        slug={route.slug}
-        tableParam={route.tableParam}
+      <MenuPage
+        restaurantParam={params.get('restaurant')}
+        tableParam={params.get('table')}
+        initialCategory={params.get('category')}
         onNavigate={navigate}
       />
     );
   }
 
-  if (loading && isConfigured && (route.page === 'dashboard' || route.page === 'admin' || route.page === 'onboarding')) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50">
-        <div className="text-center space-y-2">
-          <div className="w-8 h-8 border-2 border-emerald-700 border-t-transparent rounded-full animate-spin mx-auto" />
-          <p className="text-sm text-slate-600">Loading your workspace...</p>
-        </div>
-      </div>
-    );
+  if (path === '/cart') {
+    return <CartPage onNavigate={navigate} />;
   }
 
-  if (route.page === 'login') {
-    return <AuthPage mode="login" onNavigate={navigate} />;
+  if (path.startsWith('/order/')) {
+    const token = decodeURIComponent(path.slice('/order/'.length));
+    return <OrderTrackingPage trackingToken={token} onNavigate={navigate} />;
   }
 
-  if (route.page === 'register') {
-    return <AuthPage mode="register" onNavigate={navigate} />;
+  if (path === '/order-history') {
+    return <OrderHistoryPage onNavigate={navigate} />;
   }
 
-  if (route.page === 'admin-login') {
-    return <AuthPage mode="admin-login" onNavigate={navigate} />;
+  if (path === '/reviews') {
+    return <ReviewsPage onNavigate={navigate} />;
   }
 
-  if (route.page === 'onboarding') {
-    if (!user && isConfigured) {
-      return <AuthPage mode="login" onNavigate={navigate} />;
-    }
-    return <OnboardingWizard onNavigate={navigate} />;
+  if (path === '/login') {
+    return <LoginPage onNavigate={navigate} />;
   }
 
-  if (route.page === 'dashboard') {
-    if (!user && isConfigured) {
-      return <AuthPage mode="login" onNavigate={navigate} />;
-    }
-    if (profile?.role === 'super_admin') {
-      return <AdminPortal onNavigate={navigate} />;
-    }
+  if (path === '/owner') {
     return <OwnerDashboard onNavigate={navigate} />;
   }
 
-  if (route.page === 'admin') {
-    if (!user && isConfigured) {
-      return <AuthPage mode="admin-login" onNavigate={navigate} />;
-    }
+  if (path === '/manager') {
+    return <ManagerDashboard onNavigate={navigate} />;
+  }
+
+  if (path === '/admin') {
     return <AdminPortal onNavigate={navigate} />;
   }
 
-  return <LandingPage onNavigate={navigate} />;
+  return <HomePage onNavigate={navigate} />;
 };
 
-export default function App() {
+export function App() {
   return (
     <AuthProvider>
-      <RouterShell />
+      <CartProvider>
+        <RouterShell />
+      </CartProvider>
     </AuthProvider>
   );
 }
+
+export default App;

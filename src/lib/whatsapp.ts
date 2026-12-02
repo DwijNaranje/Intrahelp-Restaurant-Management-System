@@ -1,112 +1,97 @@
-export interface WhatsAppOrderLineInput {
-  name: string;
-  quantity: number;
-  unitPrice: number;
-  lineTotal: number;
-}
+import type { PlacedOrderResult } from '../types.ts';
 
-export interface WhatsAppOrderMessageInput {
-  headerPrefix?: string;
-  restaurantName: string;
-  tableName: string;
-  orderCode: string;
-  customerName: string;
-  customerPhone?: string;
-  specialInstructions?: string;
-  items: WhatsAppOrderLineInput[];
-  totalAmount: number;
-  currencySymbol?: string;
-}
-
-function formatMoneyPlain(amount: number, symbol = '₹'): string {
-  const n = Number(amount);
-  const safe = Number.isFinite(n) ? n : 0;
-  const formatted = Number.isInteger(safe) ? String(safe) : safe.toFixed(2);
-  return `${symbol}${formatted}`;
+function formatRupeePlain(amount: number, symbol = '₹'): string {
+  const num = Number(amount);
+  const safe = Number.isFinite(num) ? num : 0;
+  return `${symbol}${Number.isInteger(safe) ? String(safe) : safe.toFixed(2)}`;
 }
 
 export function normalizeWhatsAppNumber(raw: string): string {
   const digits = String(raw ?? '').replace(/\D/g, '');
   if (!digits) return '';
-  if (digits.length === 10) {
-    return `91${digits}`;
-  }
-  if (digits.length === 11 && digits.startsWith('0')) {
-    return `91${digits.slice(1)}`;
-  }
+  if (digits.length === 10) return `91${digits}`;
+  if (digits.length === 11 && digits.startsWith('0')) return `91${digits.slice(1)}`;
   return digits;
 }
 
-export function isValidWhatsAppNumber(raw: string): boolean {
-  const normalized = normalizeWhatsAppNumber(raw);
-  return normalized.length >= 10 && normalized.length <= 15;
+export function isValidIndianPhone(raw: string): boolean {
+  const digits = String(raw ?? '').replace(/\D/g, '');
+  return digits.length >= 10 && digits.length <= 15;
 }
 
-export function buildTableMenuPath(
-  slug: string,
-  tableNumber: number | string,
-  qrVersion?: number
-): string {
+export function buildTableMenuPath(slug: string, tableNumber: number | string, qrVersion?: number): string {
   const cleanSlug = encodeURIComponent(slug.trim().toLowerCase());
   const cleanTable = encodeURIComponent(String(tableNumber).trim());
   if (qrVersion && qrVersion > 1) {
-    return `/menu/${cleanSlug}?table=${cleanTable}&v=${qrVersion}`;
+    return `/menu?restaurant=${cleanSlug}&table=${cleanTable}&v=${qrVersion}`;
   }
-  return `/menu/${cleanSlug}?table=${cleanTable}`;
+  return `/menu?restaurant=${cleanSlug}&table=${cleanTable}`;
 }
 
-export function buildWhatsAppOrderMessage(input: WhatsAppOrderMessageInput): string {
-  const symbol = input.currencySymbol || '₹';
-  const header = (input.headerPrefix || 'NEW ORDER - INTRAHELP').trim();
-  const formattedOrderId = input.orderCode.startsWith('#')
-    ? input.orderCode
-    : `#${input.orderCode}`;
+export function buildWhatsAppOrderMessage(order: PlacedOrderResult, currencySymbol = '₹'): string {
+  const header = (order.whatsapp_order_prefix || 'NEW ORDER - CAFE DURGA').trim();
+  const tableLabel =
+    order.table_number != null
+      ? String(order.table_number).padStart(2, '0')
+      : order.table_name || 'Counter';
 
   const lines: string[] = [
     header,
     '',
-    `Restaurant: ${input.restaurantName.trim()}`,
-    `Table: ${input.tableName.trim() || 'Walk-in / Counter'}`,
-    `Order ID: ${formattedOrderId}`,
-    `Customer: ${input.customerName.trim()}`,
+    `Order ID: ${order.order_code}`,
+    `Restaurant: ${order.restaurant_name}${order.branch_name ? ` (${order.branch_name})` : ''}`,
+    `Table: ${tableLabel}`,
+    '',
+    `Customer: ${order.customer_name}`,
+    `Mobile: ${order.customer_phone}`,
+    '',
+    'ORDER DETAILS:',
+    '',
   ];
 
-  const cleanPhone = (input.customerPhone ?? '').trim();
-  if (cleanPhone) {
-    lines.push(`Mobile: ${cleanPhone}`);
-  }
-
-  lines.push('', 'ORDER DETAILS');
-
-  input.items.forEach((item, index) => {
-    lines.push(`${index + 1}. ${item.name}`);
-    lines.push(`   Quantity: ${item.quantity}`);
-    lines.push(`   Price: ${formatMoneyPlain(item.unitPrice, symbol)} each`);
-    lines.push(`   Total: ${formatMoneyPlain(item.lineTotal, symbol)}`);
-    if (index < input.items.length - 1) {
+  order.items.forEach((item, idx) => {
+    const extraTag = item.is_extra_charge ? ' [Extra]' : '';
+    lines.push(`${idx + 1}. ${item.name}${extraTag}`);
+    lines.push(`   Qty: ${item.quantity}`);
+    lines.push(`   Price: ${formatRupeePlain(item.unit_price, currencySymbol)}`);
+    lines.push(`   Total: ${formatRupeePlain(item.line_total, currencySymbol)}`);
+    if (idx < order.items.length - 1) {
       lines.push('');
     }
   });
 
-  const cleanNotes = (input.specialInstructions ?? '').trim();
-  if (cleanNotes) {
-    lines.push('', `Special Instructions: ${cleanNotes}`);
+  if (order.special_instructions?.trim()) {
+    lines.push('', `Special Instructions: ${order.special_instructions.trim()}`);
   }
 
-  lines.push('', `TOTAL: ${formatMoneyPlain(input.totalAmount, symbol)}`, '', 'Please confirm this order.');
+  if (order.extras_amount > 0) {
+    lines.push(
+      '',
+      `Subtotal: ${formatRupeePlain(order.subtotal_amount, currencySymbol)}`,
+      `Extras: ${formatRupeePlain(order.extras_amount, currencySymbol)}`
+    );
+  }
+
+  lines.push(
+    '',
+    `GRAND TOTAL: ${formatRupeePlain(order.total_amount, currencySymbol)}`,
+    '',
+    'Please confirm this order.'
+  );
 
   return lines.join('\n');
 }
 
-export function buildWhatsAppOrderUrl(whatsappNumber: string, message: string): string {
+export function buildWhatsAppUrl(whatsappNumber: string, message: string): string {
   const digits = normalizeWhatsAppNumber(whatsappNumber);
+  const encoded = encodeURIComponent(message);
   if (!digits) {
-    return `https://wa.me/?text=${encodeURIComponent(message)}`;
+    return `https://wa.me/?text=${encoded}`;
   }
-  return `https://wa.me/${digits}?text=${encodeURIComponent(message)}`;
+  return `https://wa.me/${digits}?text=${encoded}`;
 }
 
-export function generateIdempotencyKey(prefix = 'ord'): string {
+export function generateIdempotencyKey(prefix = 'cd_ord'): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `${prefix}_${crypto.randomUUID()}`;
   }

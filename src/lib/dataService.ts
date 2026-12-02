@@ -1,61 +1,62 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
-import { requireSupabase, supabase } from './supabase.ts';
+import {
+  createEphemeralAuthClient,
+  isSchemaNotInitializedError,
+  requireSupabase,
+  supabase,
+} from './supabase.ts';
 import type {
-  AccountStatus,
   AdminAuditLog,
-  ContactInquiry,
   FoodType,
+  ManagerPermissions,
   MenuCategory,
   MenuItem,
   Order,
+  OrderHistorySummary,
   OrderStatus,
   PlacedOrderResult,
   Profile,
   PublicMenuResponse,
   Restaurant,
+  RestaurantMember,
   RestaurantSettings,
   RestaurantTable,
   Review,
   Subscription,
   SubscriptionHistory,
+  TrackedOrderDetail,
 } from '../types.ts';
-import { slugify } from '../types.ts';
+import { CAFE_DURGA_SLUG } from '../types.ts';
 import { buildTableMenuPath, normalizeWhatsAppNumber } from './whatsapp.ts';
 
 function normalizeError(error: { message?: string; code?: string } | null, fallback: string): Error {
   if (!error) return new Error(fallback);
+  if (isSchemaNotInitializedError(error)) {
+    return new Error(
+      'Database tables are not set up yet. Run 001_cafe_durga_schema.sql through 004_cafe_durga_seed.sql in your Supabase SQL Editor, then refresh.'
+    );
+  }
   if (error.code === '23505') {
-    return new Error('A record with that unique value already exists. Please choose another value.');
+    return new Error('A record with that unique value already exists.');
   }
   return new Error(error.message || fallback);
 }
 
 // ============================================================================
-// PUBLIC CUSTOMER RPCs (No Auth Required)
+// PUBLIC CUSTOMER RPCs (No Authentication Required)
 // ============================================================================
 
-export async function fetchPublicMenu(
-  slug: string,
-  tableParam: string | null
+export async function fetchPublicRestaurantMenu(
+  slug = CAFE_DURGA_SLUG,
+  tableParam: string | null = null
 ): Promise<PublicMenuResponse> {
   const client = requireSupabase();
   const { data, error } = await client.rpc('get_public_restaurant_menu', {
-    p_slug: slug,
+    p_slug: slug || CAFE_DURGA_SLUG,
     p_table_param: tableParam || null,
   });
-  if (error) throw normalizeError(error, 'Failed to load restaurant menu.');
+  if (error) throw normalizeError(error, 'Unable to load the Café Durga menu.');
   return data as PublicMenuResponse;
-}
-
-export async function fetchFeaturedPublicRestaurant(): Promise<{
-  slug: string;
-  name: string;
-  table_number: number | null;
-} | null> {
-  if (!supabase) return null;
-  const { data, error } = await supabase.rpc('get_featured_public_restaurant');
-  if (error || !data) return null;
-  return data as { slug: string; name: string; table_number: number | null };
 }
 
 export async function placePublicOrder(params: {
@@ -69,7 +70,7 @@ export async function placePublicOrder(params: {
 }): Promise<PlacedOrderResult> {
   const client = requireSupabase();
   const { data, error } = await client.rpc('place_public_order', {
-    p_restaurant_slug: params.restaurantSlug,
+    p_restaurant_slug: params.restaurantSlug || CAFE_DURGA_SLUG,
     p_table_param: params.tableParam || null,
     p_customer_name: params.customerName,
     p_customer_phone: params.customerPhone,
@@ -77,60 +78,114 @@ export async function placePublicOrder(params: {
     p_items: params.items,
     p_idempotency_key: params.idempotencyKey,
   });
-  if (error) throw normalizeError(error, 'Could not submit your order.');
+  if (error) throw normalizeError(error, 'Could not place your order.');
   return data as PlacedOrderResult;
 }
 
+export async function fetchOrderByTrackingToken(
+  trackingToken: string
+): Promise<TrackedOrderDetail | null> {
+  const client = requireSupabase();
+  const { data, error } = await client.rpc('get_order_by_tracking_token', {
+    p_tracking_token: trackingToken,
+  });
+  if (error) throw normalizeError(error, 'Unable to load order tracking information.');
+  return (data as TrackedOrderDetail | null) ?? null;
+}
+
+export async function fetchOrdersByTrackingTokens(
+  tokens: string[]
+): Promise<OrderHistorySummary[]> {
+  if (!tokens.length || !supabase) return [];
+  const { data, error } = await supabase.rpc('get_orders_by_tracking_tokens', {
+    p_tokens: tokens.slice(0, 30),
+  });
+  if (error) throw normalizeError(error, 'Unable to load your order history.');
+  return ((data as OrderHistorySummary[]) ?? []).map((o) => ({
+    ...o,
+    total_amount: Number(o.total_amount),
+    item_count: Number(o.item_count),
+  }));
+}
+
 export async function submitPublicReview(params: {
-  restaurantSlug: string;
-  orderId: string | null;
+  trackingToken: string;
   customerName: string;
   rating: number;
   comment: string;
-}): Promise<{ id: string; rating: number; comment: string; customer_name: string }> {
+}): Promise<{ id: string; is_published: boolean }> {
   const client = requireSupabase();
   const { data, error } = await client.rpc('submit_public_review', {
-    p_restaurant_slug: params.restaurantSlug,
-    p_order_id: params.orderId,
+    p_tracking_token: params.trackingToken,
     p_customer_name: params.customerName,
     p_rating: params.rating,
     p_comment: params.comment,
   });
-  if (error) throw normalizeError(error, 'Could not submit your review.');
-  return data as { id: string; rating: number; comment: string; customer_name: string };
+  if (error) throw normalizeError(error, 'Unable to submit your review.');
+  return data as { id: string; is_published: boolean };
 }
 
-export async function submitContactInquiry(payload: {
-  name: string;
-  phone: string;
-  restaurant_name: string;
-  city: string;
-  message: string;
-}): Promise<void> {
-  const client = requireSupabase();
-  const { error } = await client.from('contact_inquiries').insert({
-    name: payload.name.trim(),
-    phone: payload.phone.trim(),
-    restaurant_name: payload.restaurant_name.trim(),
-    city: payload.city.trim(),
-    message: payload.message.trim(),
+/**
+ * Subscribes a customer on /order/:tracking_token to live status broadcasts
+ * without exposing public SELECT access on public.orders.
+ */
+export function subscribeToOrderTrackingBroadcast(
+  trackingToken: string,
+  onStatusUpdated: () => void
+): () => void {
+  if (!supabase || !trackingToken) return () => {};
+  const channel: RealtimeChannel = supabase
+    .channel(`order-track:${trackingToken}`)
+    .on('broadcast', { event: 'status_updated' }, () => {
+      onStatusUpdated();
+    })
+    .subscribe();
+
+  return () => {
+    void supabase?.removeChannel(channel);
+  };
+}
+
+async function broadcastOrderStatusUpdate(trackingToken: string): Promise<void> {
+  if (!supabase || !trackingToken) return;
+  const channel = supabase.channel(`order-track:${trackingToken}`);
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      void supabase?.removeChannel(channel);
+      resolve();
+    }, 1200);
+    channel.subscribe((status) => {
+      if (status === 'SUBSCRIBED') {
+        void channel
+          .send({
+            type: 'broadcast',
+            event: 'status_updated',
+            payload: { at: Date.now() },
+          })
+          .finally(() => {
+            clearTimeout(timer);
+            setTimeout(() => {
+              void supabase?.removeChannel(channel);
+              resolve();
+            }, 150);
+          });
+      }
+    });
   });
-  if (error) throw normalizeError(error, 'Failed to submit inquiry.');
 }
 
 // ============================================================================
-// RESTAURANT OWNER DATA OPERATIONS (RLS-Scoped)
+// OWNER & MANAGER SCOPED OPERATIONS (Enforced by RLS & Trusted RPCs)
 // ============================================================================
 
-export async function fetchOwnerRestaurants(ownerId: string): Promise<Restaurant[]> {
+export async function fetchAccessibleRestaurants(): Promise<Restaurant[]> {
   const client = requireSupabase();
   const { data, error } = await client
     .from('restaurants')
     .select('*, subscription:subscriptions(*)')
-    .eq('owner_id', ownerId)
-    .order('created_at', { ascending: false });
+    .order('created_at', { ascending: true });
 
-  if (error) throw normalizeError(error, 'Failed to load your restaurants.');
+  if (error) throw normalizeError(error, 'Failed to load restaurant workspace.');
 
   return (data ?? []).map((row: Record<string, unknown>) => {
     const rawSub = row.subscription;
@@ -144,102 +199,9 @@ export async function fetchOwnerRestaurants(ownerId: string): Promise<Restaurant
   });
 }
 
-export async function createRestaurant(params: {
-  owner_id: string;
-  name: string;
-  slug?: string;
-  description?: string;
-  address?: string;
-  city?: string;
-  state?: string;
-  pincode?: string;
-  contact_number?: string;
-  whatsapp_number: string;
-  opening_hours?: string;
-  logo_url?: string;
-  cover_image_url?: string;
-  onboarding_completed?: boolean;
-}): Promise<Restaurant> {
-  const client = requireSupabase();
-  const baseSlug = slugify(params.slug || params.name);
-  const candidateSlug = baseSlug;
-
-  const insertPayload = {
-    owner_id: params.owner_id,
-    name: params.name.trim(),
-    slug: candidateSlug,
-    description: (params.description ?? '').trim(),
-    address: (params.address ?? '').trim(),
-    city: (params.city ?? '').trim(),
-    state: (params.state ?? '').trim(),
-    pincode: (params.pincode ?? '').trim(),
-    contact_number: (params.contact_number ?? '').trim(),
-    whatsapp_number: normalizeWhatsAppNumber(params.whatsapp_number),
-    opening_hours: (params.opening_hours ?? '09:00 AM - 11:00 PM').trim(),
-    logo_url: params.logo_url ?? '',
-    cover_image_url: params.cover_image_url ?? '',
-    onboarding_completed: params.onboarding_completed ?? false,
-  };
-
-  let { data, error } = await client
-    .from('restaurants')
-    .insert(insertPayload)
-    .select('*')
-    .single();
-
-  if (error?.code === '23505') {
-    const uniqueSuffix = Math.random().toString(36).slice(2, 6);
-    const retry = await client
-      .from('restaurants')
-      .insert({ ...insertPayload, slug: `${baseSlug}-${uniqueSuffix}` })
-      .select('*')
-      .single();
-    data = retry.data;
-    error = retry.error;
-  }
-
-  if (error || !data) throw normalizeError(error, 'Failed to create restaurant.');
-  return data as Restaurant;
-}
-
-export async function updateRestaurant(
-  restaurantId: string,
-  updates: Partial<{
-    name: string;
-    slug: string;
-    description: string;
-    logo_url: string;
-    cover_image_url: string;
-    address: string;
-    city: string;
-    state: string;
-    pincode: string;
-    contact_number: string;
-    whatsapp_number: string;
-    opening_hours: string;
-    is_active: boolean;
-    onboarding_completed: boolean;
-  }>
-): Promise<Restaurant> {
-  const client = requireSupabase();
-  const cleanUpdates: Record<string, unknown> = { ...updates };
-  if (typeof updates.whatsapp_number === 'string') {
-    cleanUpdates.whatsapp_number = normalizeWhatsAppNumber(updates.whatsapp_number);
-  }
-  if (typeof updates.slug === 'string') {
-    cleanUpdates.slug = slugify(updates.slug);
-  }
-  const { data, error } = await client
-    .from('restaurants')
-    .update(cleanUpdates)
-    .eq('id', restaurantId)
-    .select('*')
-    .single();
-  if (error || !data) throw normalizeError(error, 'Failed to update restaurant.');
-  return data as Restaurant;
-}
-
-export async function fetchRestaurantSettings(restaurantId: string): Promise<RestaurantSettings | null> {
+export async function fetchRestaurantSettings(
+  restaurantId: string
+): Promise<RestaurantSettings | null> {
   const client = requireSupabase();
   const { data, error } = await client
     .from('restaurant_settings')
@@ -250,12 +212,54 @@ export async function fetchRestaurantSettings(restaurantId: string): Promise<Res
   return data as RestaurantSettings | null;
 }
 
+export async function updateRestaurantDetails(
+  restaurantId: string,
+  updates: Partial<{
+    name: string;
+    branch_name: string;
+    description: string;
+    logo_url: string;
+    cover_image_url: string;
+    address: string;
+    city: string;
+    state: string;
+    pincode: string;
+    contact_number: string;
+    secondary_contact_number: string;
+    whatsapp_number: string;
+    whatsapp_verified: boolean;
+    opening_hours: string;
+    google_maps_url: string;
+    instagram_url: string;
+    facebook_url: string;
+    hero_heading: string;
+    hero_subtext: string;
+    about_story: string;
+    is_active: boolean;
+  }>
+): Promise<Restaurant> {
+  const client = requireSupabase();
+  const clean: Record<string, unknown> = { ...updates };
+  if (typeof updates.whatsapp_number === 'string') {
+    clean.whatsapp_number = normalizeWhatsAppNumber(updates.whatsapp_number);
+  }
+  const { data, error } = await client
+    .from('restaurants')
+    .update(clean)
+    .eq('id', restaurantId)
+    .select('*')
+    .single();
+  if (error || !data) throw normalizeError(error, 'Failed to save restaurant details.');
+  return data as Restaurant;
+}
+
 export async function updateRestaurantSettings(
   restaurantId: string,
   updates: Partial<{
     whatsapp_order_prefix: string;
     allow_whatsapp_orders: boolean;
     require_customer_phone: boolean;
+    allow_walkin_orders: boolean;
     tax_note: string;
     welcome_message: string;
   }>
@@ -267,11 +271,11 @@ export async function updateRestaurantSettings(
     .eq('restaurant_id', restaurantId)
     .select('*')
     .single();
-  if (error || !data) throw normalizeError(error, 'Failed to save restaurant settings.');
+  if (error || !data) throw normalizeError(error, 'Failed to save ordering settings.');
   return data as RestaurantSettings;
 }
 
-// --- Menu Categories ---
+// --- Categories & Menu Items ---
 
 export async function fetchMenuCategories(restaurantId: string): Promise<MenuCategory[]> {
   const client = requireSupabase();
@@ -290,6 +294,7 @@ export async function createMenuCategory(params: {
   name: string;
   description?: string;
   display_order?: number;
+  is_extras_category?: boolean;
 }): Promise<MenuCategory> {
   const client = requireSupabase();
   const { data, error } = await client
@@ -300,6 +305,7 @@ export async function createMenuCategory(params: {
       description: (params.description ?? '').trim(),
       display_order: params.display_order ?? 0,
       is_active: true,
+      is_extras_category: params.is_extras_category ?? false,
     })
     .select('*')
     .single();
@@ -309,7 +315,13 @@ export async function createMenuCategory(params: {
 
 export async function updateMenuCategory(
   categoryId: string,
-  updates: Partial<{ name: string; description: string; display_order: number; is_active: boolean }>
+  updates: Partial<{
+    name: string;
+    description: string;
+    display_order: number;
+    is_active: boolean;
+    is_extras_category: boolean;
+  }>
 ): Promise<MenuCategory> {
   const client = requireSupabase();
   const { data, error } = await client
@@ -327,8 +339,6 @@ export async function deleteMenuCategory(categoryId: string): Promise<void> {
   const { error } = await client.from('menu_categories').delete().eq('id', categoryId);
   if (error) throw normalizeError(error, 'Failed to delete category.');
 }
-
-// --- Menu Items ---
 
 export async function fetchMenuItems(restaurantId: string): Promise<MenuItem[]> {
   const client = requireSupabase();
@@ -355,6 +365,8 @@ export async function createMenuItem(params: {
   food_type: FoodType;
   is_available?: boolean;
   is_featured?: boolean;
+  is_extra_charge?: boolean;
+  needs_owner_verification?: boolean;
   display_order?: number;
 }): Promise<MenuItem> {
   const client = requireSupabase();
@@ -370,15 +382,18 @@ export async function createMenuItem(params: {
       food_type: params.food_type,
       is_available: params.is_available ?? true,
       is_featured: params.is_featured ?? false,
+      is_extra_charge: params.is_extra_charge ?? false,
+      needs_owner_verification: params.needs_owner_verification ?? false,
+      verification_note: '',
       display_order: params.display_order ?? 0,
     })
     .select('*')
     .single();
-  if (error || !data) throw normalizeError(error, 'Failed to create menu item.');
+  if (error || !data) throw normalizeError(error, 'Failed to add menu item.');
   return { ...(data as MenuItem), price: Number((data as MenuItem).price) };
 }
 
-export async function updateMenuItem(
+export async function ownerUpdateMenuItem(
   itemId: string,
   updates: Partial<{
     category_id: string;
@@ -389,6 +404,9 @@ export async function updateMenuItem(
     food_type: FoodType;
     is_available: boolean;
     is_featured: boolean;
+    is_extra_charge: boolean;
+    needs_owner_verification: boolean;
+    verification_note: string;
     display_order: number;
   }>
 ): Promise<MenuItem> {
@@ -399,6 +417,25 @@ export async function updateMenuItem(
     .eq('id', itemId)
     .select('*')
     .single();
+  if (error || !data) throw normalizeError(error, 'Failed to update menu item.');
+  return { ...(data as MenuItem), price: Number((data as MenuItem).price) };
+}
+
+export async function managerUpdateMenuItem(params: {
+  itemId: string;
+  isAvailable?: boolean;
+  name?: string;
+  description?: string;
+  price?: number;
+}): Promise<MenuItem> {
+  const client = requireSupabase();
+  const { data, error } = await client.rpc('manager_update_menu_item', {
+    p_item_id: params.itemId,
+    p_is_available: params.isAvailable ?? null,
+    p_name: params.name ?? null,
+    p_description: params.description ?? null,
+    p_price: params.price ?? null,
+  });
   if (error || !data) throw normalizeError(error, 'Failed to update menu item.');
   return { ...(data as MenuItem), price: Number((data as MenuItem).price) };
 }
@@ -429,14 +466,13 @@ export async function createTable(params: {
   table_name: string;
 }): Promise<RestaurantTable> {
   const client = requireSupabase();
-  const qrPath = buildTableMenuPath(params.restaurant_slug, params.table_number, 1);
   const { data, error } = await client
     .from('restaurant_tables')
     .insert({
       restaurant_id: params.restaurant_id,
       table_number: params.table_number,
       table_name: params.table_name.trim(),
-      qr_code_url: qrPath,
+      qr_code_url: buildTableMenuPath(params.restaurant_slug, params.table_number, 1),
       qr_version: 1,
       is_active: true,
     })
@@ -444,30 +480,6 @@ export async function createTable(params: {
     .single();
   if (error || !data) throw normalizeError(error, 'Failed to add table.');
   return data as RestaurantTable;
-}
-
-export async function createBulkTables(params: {
-  restaurant_id: string;
-  restaurant_slug: string;
-  startNumber: number;
-  count: number;
-}): Promise<RestaurantTable[]> {
-  const client = requireSupabase();
-  const rows = Array.from({ length: params.count }, (_, idx) => {
-    const num = params.startNumber + idx;
-    const padded = String(num).padStart(2, '0');
-    return {
-      restaurant_id: params.restaurant_id,
-      table_number: num,
-      table_name: `Table ${padded}`,
-      qr_code_url: buildTableMenuPath(params.restaurant_slug, num, 1),
-      qr_version: 1,
-      is_active: true,
-    };
-  });
-  const { data, error } = await client.from('restaurant_tables').insert(rows).select('*');
-  if (error) throw normalizeError(error, 'Failed to create tables.');
-  return (data ?? []) as RestaurantTable[];
 }
 
 export async function updateTable(
@@ -491,58 +503,71 @@ export async function updateTable(
   return data as RestaurantTable;
 }
 
-export async function regenerateTableQr(
-  table: RestaurantTable,
-  restaurantSlug: string
-): Promise<RestaurantTable> {
-  const nextVersion = (table.qr_version || 1) + 1;
-  const nextPath = buildTableMenuPath(restaurantSlug, table.table_number, nextVersion);
-  return updateTable(table.id, { qr_version: nextVersion, qr_code_url: nextPath });
-}
-
 export async function deleteTable(tableId: string): Promise<void> {
   const client = requireSupabase();
   const { error } = await client.from('restaurant_tables').delete().eq('id', tableId);
   if (error) throw normalizeError(error, 'Failed to delete table.');
 }
 
-// --- Orders + Supabase Realtime ---
+// --- Orders + Live Realtime ---
 
 export async function fetchRestaurantOrders(restaurantId: string): Promise<Order[]> {
   const client = requireSupabase();
   const { data, error } = await client
     .from('orders')
-    .select('*, order_items(*)')
+    .select('*, order_items(*), order_status_history(*)')
     .eq('restaurant_id', restaurantId)
     .order('created_at', { ascending: false })
-    .limit(200);
+    .limit(500);
   if (error) throw normalizeError(error, 'Failed to load orders.');
-  return (data ?? []).map((o) => ({
-    ...(o as Order),
-    total_amount: Number((o as Order).total_amount),
-  }));
+  return (data ?? []).map((o) => {
+    const ord = o as Order;
+    return {
+      ...ord,
+      subtotal_amount: Number(ord.subtotal_amount),
+      extras_amount: Number(ord.extras_amount),
+      total_amount: Number(ord.total_amount),
+      order_status_history: [...(ord.order_status_history ?? [])].sort(
+        (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+      ),
+    };
+  });
 }
 
-export async function updateOrderStatus(orderId: string, status: OrderStatus): Promise<Order> {
+export async function updateOrderWorkflow(params: {
+  orderId: string;
+  trackingToken?: string;
+  newStatus?: OrderStatus;
+  internalNotes?: string;
+  historyNote?: string;
+}): Promise<Order> {
   const client = requireSupabase();
-  const { data, error } = await client
-    .from('orders')
-    .update({ status })
-    .eq('id', orderId)
-    .select('*, order_items(*)')
-    .single();
-  if (error || !data) throw normalizeError(error, 'Failed to update order status.');
-  return { ...(data as Order), total_amount: Number((data as Order).total_amount) };
+  const { data, error } = await client.rpc('update_order_workflow', {
+    p_order_id: params.orderId,
+    p_new_status: params.newStatus ?? null,
+    p_internal_notes: params.internalNotes ?? null,
+    p_history_note: params.historyNote ?? '',
+  });
+  if (error || !data) throw normalizeError(error, 'Failed to update order.');
+  const updated = data as Order;
+  if (params.trackingToken || updated.tracking_token) {
+    void broadcastOrderStatusUpdate(params.trackingToken || updated.tracking_token);
+  }
+  return {
+    ...updated,
+    subtotal_amount: Number(updated.subtotal_amount),
+    extras_amount: Number(updated.extras_amount),
+    total_amount: Number(updated.total_amount),
+  };
 }
 
 export function subscribeToRestaurantOrders(
   restaurantId: string,
-  onOrderChange: () => void
+  onOrderEvent: () => void
 ): () => void {
-  const client = supabase;
-  if (!client) return () => {};
-  const channel: RealtimeChannel = client
-    .channel(`orders:restaurant:${restaurantId}`)
+  if (!supabase) return () => {};
+  const channel: RealtimeChannel = supabase
+    .channel(`staff-orders:${restaurantId}`)
     .on(
       'postgres_changes',
       {
@@ -551,18 +576,101 @@ export function subscribeToRestaurantOrders(
         table: 'orders',
         filter: `restaurant_id=eq.${restaurantId}`,
       },
-      () => {
-        onOrderChange();
-      }
+      () => onOrderEvent()
     )
     .subscribe();
 
   return () => {
-    void client.removeChannel(channel);
+    void supabase?.removeChannel(channel);
   };
 }
 
-// --- Reviews ---
+// --- Managers & Granular Permissions ---
+
+export async function fetchRestaurantManagers(restaurantId: string): Promise<RestaurantMember[]> {
+  const client = requireSupabase();
+  const { data, error } = await client
+    .from('restaurant_members')
+    .select('*, profile:profiles(id, full_name, email, phone, role, account_status)')
+    .eq('restaurant_id', restaurantId)
+    .order('created_at', { ascending: true });
+  if (error) throw normalizeError(error, 'Failed to load restaurant managers.');
+  return (data ?? []) as RestaurantMember[];
+}
+
+export async function createOrAssignManager(params: {
+  restaurantId: string;
+  email: string;
+  password?: string;
+  displayName: string;
+  contactPhone: string;
+  permissions: ManagerPermissions;
+  isActive: boolean;
+}): Promise<RestaurantMember> {
+  const cleanEmail = params.email.trim().toLowerCase();
+
+  // If password is supplied, provision Supabase Auth credentials via ephemeral non-persisting client
+  // so the Owner's current session stays intact and password is never stored in plain text.
+  if (params.password && params.password.length >= 6) {
+    const ephemeral = createEphemeralAuthClient();
+    const { error: signUpErr } = await ephemeral.auth.signUp({
+      email: cleanEmail,
+      password: params.password,
+      options: {
+        data: {
+          full_name: params.displayName.trim(),
+          phone: params.contactPhone.trim(),
+        },
+      },
+    });
+    // Ignore "User already registered" so Owner can link existing accounts cleanly
+    if (signUpErr && !signUpErr.message.toLowerCase().includes('already registered')) {
+      throw new Error(signUpErr.message);
+    }
+    // Brief wait for handle_new_user trigger to commit profile row
+    await new Promise((r) => setTimeout(r, 400));
+  }
+
+  const client = requireSupabase();
+  const { data, error } = await client.rpc('owner_assign_manager', {
+    p_restaurant_id: params.restaurantId,
+    p_email: cleanEmail,
+    p_display_name: params.displayName.trim(),
+    p_contact_phone: params.contactPhone.trim(),
+    p_permissions: params.permissions,
+    p_is_active: params.isActive,
+  });
+  if (error || !data) throw normalizeError(error, 'Failed to save manager.');
+  return data as RestaurantMember;
+}
+
+export async function updateManagerMember(
+  memberId: string,
+  updates: Partial<{
+    display_name: string;
+    contact_phone: string;
+    permissions: ManagerPermissions;
+    is_active: boolean;
+  }>
+): Promise<RestaurantMember> {
+  const client = requireSupabase();
+  const { data, error } = await client
+    .from('restaurant_members')
+    .update(updates)
+    .eq('id', memberId)
+    .select('*, profile:profiles(id, full_name, email, phone, role, account_status)')
+    .single();
+  if (error || !data) throw normalizeError(error, 'Failed to update manager settings.');
+  return data as RestaurantMember;
+}
+
+export async function revokeManagerMember(memberId: string): Promise<void> {
+  const client = requireSupabase();
+  const { error } = await client.from('restaurant_members').delete().eq('id', memberId);
+  if (error) throw normalizeError(error, 'Failed to revoke manager access.');
+}
+
+// --- Reviews Moderation ---
 
 export async function fetchRestaurantReviews(restaurantId: string): Promise<Review[]> {
   const client = requireSupabase();
@@ -571,14 +679,33 @@ export async function fetchRestaurantReviews(restaurantId: string): Promise<Revi
     .select('*')
     .eq('restaurant_id', restaurantId)
     .order('created_at', { ascending: false })
-    .limit(200);
+    .limit(250);
   if (error) throw normalizeError(error, 'Failed to load reviews.');
   return (data ?? []) as Review[];
 }
 
-// --- Subscriptions ---
+export async function moderateRestaurantReview(
+  reviewId: string,
+  isPublished: boolean,
+  moderationNote = ''
+): Promise<Review> {
+  const client = requireSupabase();
+  const { data, error } = await client
+    .from('reviews')
+    .update({
+      is_published: isPublished,
+      moderation_note: moderationNote.trim(),
+    })
+    .eq('id', reviewId)
+    .select('*')
+    .single();
+  if (error || !data) throw normalizeError(error, 'Failed to update review visibility.');
+  return data as Review;
+}
 
-export async function fetchRestaurantSubscription(restaurantId: string): Promise<{
+// --- Subscription & Super Admin ---
+
+export async function fetchSubscriptionDetails(restaurantId: string): Promise<{
   subscription: Subscription | null;
   history: SubscriptionHistory[];
 }> {
@@ -590,12 +717,10 @@ export async function fetchRestaurantSubscription(restaurantId: string): Promise
       .select('*')
       .eq('restaurant_id', restaurantId)
       .order('created_at', { ascending: false })
-      .limit(50),
+      .limit(40),
   ]);
-
   if (subRes.error) throw normalizeError(subRes.error, 'Failed to load subscription.');
-  if (histRes.error) throw normalizeError(histRes.error, 'Failed to load renewal history.');
-
+  if (histRes.error) throw normalizeError(histRes.error, 'Failed to load subscription history.');
   return {
     subscription: subRes.data
       ? { ...(subRes.data as Subscription), monthly_amount: Number(subRes.data.monthly_amount) }
@@ -607,118 +732,32 @@ export async function fetchRestaurantSubscription(restaurantId: string): Promise
   };
 }
 
-export async function requestDemoSubscriptionRenewal(
-  restaurantId: string,
-  idempotencyKey: string
-): Promise<Subscription> {
-  const client = requireSupabase();
-  const { data, error } = await client.rpc('owner_request_demo_renewal', {
-    p_restaurant_id: restaurantId,
-    p_idempotency_key: idempotencyKey,
-  });
-  if (error) throw normalizeError(error, 'Demo renewal failed.');
-  return data as Subscription;
-}
-
-// ============================================================================
-// SUPER ADMIN PORTAL OPERATIONS (Enforced by RLS & SECURITY DEFINER RPCs)
-// ============================================================================
-
-export async function fetchAdminPortalBundle(): Promise<{
-  owners: Profile[];
+export async function fetchSuperAdminOverview(): Promise<{
+  profiles: Profile[];
   restaurants: Restaurant[];
-  orders: Order[];
   subscriptions: Subscription[];
-  subscriptionHistory: SubscriptionHistory[];
-  reviews: Review[];
   auditLogs: AdminAuditLog[];
-  inquiries: ContactInquiry[];
 }> {
   const client = requireSupabase();
-
-  const [
-    ownersRes,
-    restaurantsRes,
-    ordersRes,
-    subsRes,
-    subHistRes,
-    reviewsRes,
-    logsRes,
-    inquiriesRes,
-  ] = await Promise.all([
+  const [profRes, restRes, subRes, logRes] = await Promise.all([
     client.from('profiles').select('*').order('created_at', { ascending: false }),
-    client
-      .from('restaurants')
-      .select('*, owner:profiles(id, full_name, email, phone, account_status), subscription:subscriptions(*)')
-      .order('created_at', { ascending: false }),
-    client
-      .from('orders')
-      .select('*, order_items(*), restaurant:restaurants(id, name, slug)')
-      .order('created_at', { ascending: false })
-      .limit(250),
+    client.from('restaurants').select('*, subscription:subscriptions(*)').order('created_at', { ascending: false }),
     client
       .from('subscriptions')
-      .select('*, restaurant:restaurants(id, name, slug, city, is_active), owner:profiles(id, full_name, email, phone)')
+      .select('*, restaurant:restaurants(id, name, branch_name, slug, is_active)')
       .order('created_at', { ascending: false }),
-    client
-      .from('subscription_history')
-      .select('*, restaurant:restaurants(id, name, slug)')
-      .order('created_at', { ascending: false })
-      .limit(100),
-    client
-      .from('reviews')
-      .select('*, restaurant:restaurants(id, name, slug)')
-      .order('created_at', { ascending: false })
-      .limit(200),
-    client
-      .from('admin_audit_logs')
-      .select('*, actor:profiles(full_name, email)')
-      .order('created_at', { ascending: false })
-      .limit(100),
-    client
-      .from('contact_inquiries')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(100),
+    client.from('admin_audit_logs').select('*').order('created_at', { ascending: false }).limit(80),
   ]);
-
-  if (ownersRes.error) throw normalizeError(ownersRes.error, 'Failed to load owners.');
-  if (restaurantsRes.error) throw normalizeError(restaurantsRes.error, 'Failed to load restaurants.');
-  if (ordersRes.error) throw normalizeError(ordersRes.error, 'Failed to load orders.');
-  if (subsRes.error) throw normalizeError(subsRes.error, 'Failed to load subscriptions.');
-  if (subHistRes.error) throw normalizeError(subHistRes.error, 'Failed to load subscription history.');
-  if (reviewsRes.error) throw normalizeError(reviewsRes.error, 'Failed to load reviews.');
-  if (logsRes.error) throw normalizeError(logsRes.error, 'Failed to load audit logs.');
-
-  const restaurants = (restaurantsRes.data ?? []).map((row: Record<string, unknown>) => {
-    const rawSub = row.subscription;
-    const subscription = Array.isArray(rawSub)
-      ? ((rawSub[0] as Subscription | undefined) ?? null)
-      : ((rawSub as Subscription | null) ?? null);
-    return {
-      ...(row as unknown as Restaurant),
-      subscription,
-    };
-  });
+  if (profRes.error) throw normalizeError(profRes.error, 'Failed to load accounts.');
+  if (restRes.error) throw normalizeError(restRes.error, 'Failed to load restaurants.');
+  if (subRes.error) throw normalizeError(subRes.error, 'Failed to load subscriptions.');
+  if (logRes.error) throw normalizeError(logRes.error, 'Failed to load audit logs.');
 
   return {
-    owners: (ownersRes.data ?? []) as Profile[],
-    restaurants,
-    orders: (ordersRes.data ?? []).map((o) => ({
-      ...(o as Order),
-      total_amount: Number((o as Order).total_amount),
-    })),
-    subscriptions: (subsRes.data ?? []).map((s) => ({
-      ...(s as Subscription),
-      monthly_amount: Number((s as Subscription).monthly_amount),
-    })),
-    subscriptionHistory: (subHistRes.data ?? []).map((h) => ({
-      ...(h as SubscriptionHistory),
-      amount: Number((h as SubscriptionHistory).amount),
-    })),
-    reviews: (reviewsRes.data ?? []) as Review[],
-    auditLogs: (logsRes.data ?? []) as AdminAuditLog[],
-    inquiries: (inquiriesRes.data ?? []) as ContactInquiry[],
+    profiles: (profRes.data ?? []) as Profile[],
+    restaurants: (restRes.data ?? []) as Restaurant[],
+    subscriptions: (subRes.data ?? []) as Subscription[],
+    auditLogs: (logRes.data ?? []) as AdminAuditLog[],
   };
 }
 
@@ -735,49 +774,19 @@ export async function adminManageSubscription(params: {
     p_days: params.days ?? 30,
     p_notes: params.notes ?? '',
   });
-  if (error) throw normalizeError(error, 'Failed to update subscription.');
+  if (error || !data) throw normalizeError(error, 'Failed to update subscription.');
   return data as Subscription;
 }
 
-export async function adminSetOwnerStatus(
-  ownerId: string,
-  status: AccountStatus
-): Promise<Profile> {
-  const client = requireSupabase();
-  const { data, error } = await client.rpc('admin_set_owner_status', {
-    p_owner_id: ownerId,
-    p_status: status,
-  });
-  if (error) throw normalizeError(error, 'Failed to update owner account status.');
-  return data as Profile;
-}
-
-export async function adminSetRestaurantActive(
+export async function adminAssignOwner(
   restaurantId: string,
-  isActive: boolean,
-  note = ''
+  ownerEmail: string
 ): Promise<Restaurant> {
   const client = requireSupabase();
-  const { data, error } = await client.rpc('admin_set_restaurant_active', {
+  const { data, error } = await client.rpc('admin_assign_restaurant_owner', {
     p_restaurant_id: restaurantId,
-    p_is_active: isActive,
-    p_note: note,
+    p_owner_email: ownerEmail,
   });
-  if (error) throw normalizeError(error, 'Failed to update restaurant status.');
+  if (error || !data) throw normalizeError(error, 'Failed to assign restaurant owner.');
   return data as Restaurant;
-}
-
-export async function adminModerateReview(
-  reviewId: string,
-  isPublished: boolean,
-  note = ''
-): Promise<Review> {
-  const client = requireSupabase();
-  const { data, error } = await client.rpc('admin_moderate_review', {
-    p_review_id: reviewId,
-    p_is_published: isPublished,
-    p_note: note,
-  });
-  if (error) throw normalizeError(error, 'Failed to moderate review.');
-  return data as Review;
 }
