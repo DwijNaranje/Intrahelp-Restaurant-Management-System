@@ -8,7 +8,7 @@ interface SiteFooterProps {
 }
 
 export const SiteFooter: React.FC<SiteFooterProps> = ({ restaurant, onNavigate }) => {
-  const primaryPhone = restaurant?.contact_number || '9090145955';
+  const primaryPhone = restaurant?.contact_number || '9090149595';
   const secondaryPhone = restaurant?.secondary_contact_number || '7770013030';
   const branch = restaurant?.branch_name || 'Hinjawadi Branch';
   const address = restaurant?.address || 'Hinjawadi, Pune, Maharashtra';

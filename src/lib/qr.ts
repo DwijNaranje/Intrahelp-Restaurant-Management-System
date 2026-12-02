@@ -1,12 +1,77 @@
 import QRCode from 'qrcode';
 import { buildTableMenuPath } from './whatsapp.ts';
 
-export function getAbsoluteTableUrl(slug: string, tableNumber: number, qrVersion?: number): string {
-  const origin =
-    typeof window !== 'undefined' && window.location.origin
-      ? window.location.origin
-      : 'https://cafedurga.app';
-  return `${origin}${buildTableMenuPath(slug, tableNumber, qrVersion)}`;
+const QR_ORIGIN_STORAGE_KEY = 'cafe_durga_qr_public_origin_v1';
+
+export function normalizePublicOrigin(raw: string | null | undefined): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return '';
+  try {
+    const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    return parsed.origin.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+export function isTemporaryPreviewOrigin(origin: string): boolean {
+  const lower = origin.toLowerCase();
+  return (
+    !lower ||
+    lower.includes('localhost') ||
+    lower.includes('127.0.0.1') ||
+    lower.includes('0.0.0.0') ||
+    lower.includes('.run.app') ||
+    lower.includes('ais-dev-') ||
+    lower.includes('ais-pre-')
+  );
+}
+
+export function readSavedQrOrigin(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const saved = window.localStorage.getItem(QR_ORIGIN_STORAGE_KEY);
+    return normalizePublicOrigin(saved);
+  } catch {
+    return '';
+  }
+}
+
+export function saveQrOrigin(origin: string): string {
+  const clean = normalizePublicOrigin(origin);
+  if (typeof window !== 'undefined') {
+    try {
+      if (clean) window.localStorage.setItem(QR_ORIGIN_STORAGE_KEY, clean);
+      else window.localStorage.removeItem(QR_ORIGIN_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  return clean;
+}
+
+export function resolveQrOrigin(customOrigin?: string): string {
+  const explicit = normalizePublicOrigin(customOrigin);
+  if (explicit) return explicit;
+  const saved = readSavedQrOrigin();
+  if (saved) return saved;
+  if (typeof window !== 'undefined' && window.location.origin) {
+    return window.location.origin.replace(/\/+$/, '');
+  }
+  return '';
+}
+
+export function getAbsoluteTableUrl(
+  slug: string,
+  tableNumber: number,
+  qrVersion?: number,
+  customOrigin?: string
+): string {
+  const origin = resolveQrOrigin(customOrigin);
+  const path = buildTableMenuPath(slug, tableNumber, qrVersion);
+  return origin ? `${origin}${path}` : path;
 }
 
 export async function generateQrDataUrl(url: string, width = 320): Promise<string> {
@@ -35,14 +100,12 @@ export async function downloadTableQrCard(params: {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
-  // Clean light card background with deep Café Durga plum header
   ctx.fillStyle = '#FAF9F6';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
   ctx.fillStyle = '#2E1638';
   ctx.fillRect(0, 0, canvas.width, 168);
 
-  // Yellow-gold accent rule
   ctx.fillStyle = '#EAB308';
   ctx.fillRect(0, 168, canvas.width, 6);
 
@@ -59,12 +122,10 @@ export async function downloadTableQrCard(params: {
   ctx.font = '600 18px sans-serif';
   ctx.fillText('SCAN TO VIEW DIGITAL MENU & ORDER', canvas.width / 2, 148);
 
-  // Table title
   ctx.fillStyle = '#15803D';
   ctx.font = 'bold 34px sans-serif';
   ctx.fillText(params.tableName, canvas.width / 2, 232);
 
-  // Draw QR code inside clean white frame
   await new Promise<void>((resolve) => {
     const img = new Image();
     img.onload = () => {

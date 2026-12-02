@@ -515,10 +515,10 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                   <Phone className="w-4 h-4 text-[#15803D] shrink-0 mt-1" />
                   <span className="tabular-nums">
                     <a
-                      href={`tel:${restaurant?.contact_number || '9090145955'}`}
+                      href={`tel:${restaurant?.contact_number || '9090149595'}`}
                       className="font-semibold hover:underline"
                     >
-                      {restaurant?.contact_number || '9090145955'}
+                      {restaurant?.contact_number || '9090149595'}
                     </a>
                     {(restaurant?.secondary_contact_number || '7770013030') && (
                       <>

@@ -207,6 +207,7 @@ CREATE POLICY "restaurant_members_manage_owner_or_admin"
     OR public.is_restaurant_owner(restaurant_id)
     OR (
       member_role = 'manager'
+      AND user_id <> auth.uid()
       AND public.manager_has_permission(restaurant_id, 'can_manage_managers')
     )
   )
@@ -218,6 +219,7 @@ CREATE POLICY "restaurant_members_manage_owner_or_admin"
     )
     OR (
       member_role = 'manager'
+      AND user_id <> auth.uid()
       AND public.manager_has_permission(restaurant_id, 'can_manage_managers')
     )
   );
@@ -1369,13 +1371,25 @@ BEGIN
     phone = COALESCE(NULLIF(trim(p_contact_phone), ''), phone)
   WHERE id = v_profile.id;
 
-  v_safe_perms := jsonb_build_object(
-    'can_edit_prices', COALESCE((p_permissions ->> 'can_edit_prices')::BOOLEAN, FALSE),
-    'can_edit_items', COALESCE((p_permissions ->> 'can_edit_items')::BOOLEAN, FALSE),
-    'can_complete_orders', COALESCE((p_permissions ->> 'can_complete_orders')::BOOLEAN, FALSE),
-    'can_view_analytics', COALESCE((p_permissions ->> 'can_view_analytics')::BOOLEAN, FALSE),
-    'can_manage_managers', COALESCE((p_permissions ->> 'can_manage_managers')::BOOLEAN, FALSE)
-  );
+  -- Only Super Admin or Restaurant Owner may grant elevated manager permissions;
+  -- delegated managers can only provision base managers with all elevated flags false.
+  IF public.is_super_admin() OR public.is_restaurant_owner(p_restaurant_id) THEN
+    v_safe_perms := jsonb_build_object(
+      'can_edit_prices', COALESCE((p_permissions ->> 'can_edit_prices')::BOOLEAN, FALSE),
+      'can_edit_items', COALESCE((p_permissions ->> 'can_edit_items')::BOOLEAN, FALSE),
+      'can_complete_orders', COALESCE((p_permissions ->> 'can_complete_orders')::BOOLEAN, FALSE),
+      'can_view_analytics', COALESCE((p_permissions ->> 'can_view_analytics')::BOOLEAN, FALSE),
+      'can_manage_managers', COALESCE((p_permissions ->> 'can_manage_managers')::BOOLEAN, FALSE)
+    );
+  ELSE
+    v_safe_perms := jsonb_build_object(
+      'can_edit_prices', FALSE,
+      'can_edit_items', FALSE,
+      'can_complete_orders', FALSE,
+      'can_view_analytics', FALSE,
+      'can_manage_managers', FALSE
+    );
+  END IF;
 
   INSERT INTO public.restaurant_members (
     restaurant_id,

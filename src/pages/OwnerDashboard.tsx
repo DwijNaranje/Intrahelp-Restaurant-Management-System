@@ -51,7 +51,15 @@ import {
   updateTable,
 } from '../lib/dataService.ts';
 import { uploadRestaurantImage } from '../lib/supabase.ts';
-import { downloadTableQrCard, generateQrDataUrl, getAbsoluteTableUrl } from '../lib/qr.ts';
+import {
+  downloadTableQrCard,
+  generateQrDataUrl,
+  getAbsoluteTableUrl,
+  isTemporaryPreviewOrigin,
+  readSavedQrOrigin,
+  resolveQrOrigin,
+  saveQrOrigin,
+} from '../lib/qr.ts';
 import { buildTableMenuPath } from '../lib/whatsapp.ts';
 import {
   DEFAULT_MANAGER_PERMISSIONS,
@@ -160,6 +168,8 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
   // Tables & QR state
   const [newTableNumber, setNewTableNumber] = useState<string>('');
   const [newTableName, setNewTableName] = useState<string>('');
+  const [qrOrigin, setQrOrigin] = useState<string>(() => readSavedQrOrigin());
+  const [qrOriginDraft, setQrOriginDraft] = useState<string>(() => readSavedQrOrigin());
   const [qrPreviews, setQrPreviews] = useState<Record<string, string>>({});
   const [downloadingAllQrs, setDownloadingAllQrs] = useState<boolean>(false);
 
@@ -253,14 +263,25 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     return unsub;
   }, [activeRestaurant?.id]);
 
-  // Generate QR previews whenever tables change
+  const activeQrOrigin = useMemo(() => resolveQrOrigin(qrOrigin), [qrOrigin]);
+  const qrOriginIsTemporary = useMemo(
+    () => isTemporaryPreviewOrigin(activeQrOrigin),
+    [activeQrOrigin]
+  );
+
+  // Generate QR previews whenever tables or target QR domain change
   useEffect(() => {
     if (!activeRestaurant || tables.length === 0) return;
     let cancelled = false;
     const buildAll = async () => {
       const map: Record<string, string> = {};
       for (const t of tables) {
-        const url = getAbsoluteTableUrl(activeRestaurant.slug, t.table_number, t.qr_version);
+        const url = getAbsoluteTableUrl(
+          activeRestaurant.slug,
+          t.table_number,
+          t.qr_version,
+          qrOrigin || undefined
+        );
         map[t.id] = await generateQrDataUrl(url, 220);
       }
       if (!cancelled) setQrPreviews(map);
@@ -269,7 +290,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     return () => {
       cancelled = true;
     };
-  }, [activeRestaurant, tables]);
+  }, [activeRestaurant, tables, qrOrigin]);
 
   // Derived metrics
   const kpis = useMemo(() => {
@@ -641,6 +662,26 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     }
   };
 
+  const handleSaveQrOrigin = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = qrOriginDraft.trim();
+    if (!trimmed) {
+      saveQrOrigin('');
+      setQrOrigin('');
+      setQrOriginDraft('');
+      showToast('ok', 'QR domain reset to current site origin.');
+      return;
+    }
+    const saved = saveQrOrigin(trimmed);
+    if (!saved) {
+      showToast('err', 'Please enter a valid domain or URL (e.g. https://cafedurga.vercel.app).');
+      return;
+    }
+    setQrOrigin(saved);
+    setQrOriginDraft(saved);
+    showToast('ok', `All table QR codes updated to ${saved}`);
+  };
+
   const handleDownloadAllQrs = async () => {
     if (!activeRestaurant) return;
     const activeTables = tables.filter((t) => t.is_active);
@@ -653,7 +694,12 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
           branchName: activeRestaurant.branch_name,
           tableName: t.table_name,
           tableNumber: t.table_number,
-          url: getAbsoluteTableUrl(activeRestaurant.slug, t.table_number, t.qr_version),
+          url: getAbsoluteTableUrl(
+            activeRestaurant.slug,
+            t.table_number,
+            t.qr_version,
+            qrOrigin || undefined
+          ),
         });
         await new Promise((r) => setTimeout(r, 220));
       }
@@ -1814,6 +1860,65 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                   </div>
                 </div>
 
+                {/* Public Production Domain for Permanent QR Prints */}
+                <form
+                  onSubmit={handleSaveQrOrigin}
+                  className="bg-white border border-stone-200 rounded-2xl p-5 space-y-3 no-print"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-semibold text-[#2E1638]">
+                        QR Target Domain (Production URL)
+                      </h2>
+                      <p className="text-xs text-stone-500">
+                        Active QR origin:{' '}
+                        <span className="font-mono text-stone-800">
+                          {activeQrOrigin || 'Current deployment URL'}
+                        </span>
+                      </p>
+                    </div>
+                    {qrOrigin && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          saveQrOrigin('');
+                          setQrOrigin('');
+                          setQrOriginDraft('');
+                          showToast('ok', 'QR domain reset to current site origin.');
+                        }}
+                        className="text-xs text-stone-600 hover:text-stone-900 underline"
+                      >
+                        Use Current Site Domain
+                      </button>
+                    )}
+                  </div>
+
+                  {qrOriginIsTemporary && (
+                    <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-900">
+                      You are currently viewing a temporary preview or local URL. Before printing
+                      permanent table QR cards, deploy to Vercel or Netlify and enter your live
+                      production domain below (for example{' '}
+                      <span className="font-mono">https://cafedurga-hinjawadi.vercel.app</span>).
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <input
+                      type="text"
+                      value={qrOriginDraft}
+                      onChange={(e) => setQrOriginDraft(e.target.value)}
+                      placeholder="https://your-production-domain.vercel.app"
+                      className="flex-1 min-w-[240px] px-3 py-2 rounded-lg border border-stone-300 text-sm font-mono"
+                    />
+                    <button
+                      type="submit"
+                      className="px-4 py-2 rounded-lg bg-[#2E1638] hover:bg-[#3f1f4d] text-white text-xs font-semibold"
+                    >
+                      Apply Domain to All QRs
+                    </button>
+                  </div>
+                </form>
+
                 {/* Add Table Form */}
                 <form
                   onSubmit={handleAddTable}
@@ -1860,7 +1965,8 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                     const url = getAbsoluteTableUrl(
                       activeRestaurant.slug,
                       t.table_number,
-                      t.qr_version
+                      t.qr_version,
+                      qrOrigin || undefined
                     );
                     return (
                       <div
@@ -1923,9 +2029,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                           </div>
                         )}
 
-                        <p className="text-[11px] font-mono text-stone-500 break-all">
-                          {buildTableMenuPath(activeRestaurant.slug, t.table_number, t.qr_version)}
-                        </p>
+                        <p className="text-[11px] font-mono text-stone-500 break-all">{url}</p>
 
                         <div className="w-full flex items-center gap-2 pt-1 no-print">
                           <button
@@ -2399,7 +2503,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                         onChange={(e) =>
                           setRestForm((p) => ({ ...p, whatsapp_number: e.target.value }))
                         }
-                        placeholder="e.g., 919090145955"
+                        placeholder="e.g., 919090149595"
                         className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm tabular-nums"
                       />
                     </div>
@@ -2616,7 +2720,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                     <div>
                       <p className="text-xs text-stone-500">Reference Tariff</p>
                       <p className="font-semibold tabular-nums">
-                        {formatINR(subscription?.monthly_amount ?? 599)} / month
+                        {formatINR(subscription?.monthly_amount ?? 5000)} / month
                       </p>
                     </div>
                     <div>

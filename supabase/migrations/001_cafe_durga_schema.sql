@@ -409,8 +409,8 @@ CREATE TABLE IF NOT EXISTS public.subscriptions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   restaurant_id UUID NOT NULL UNIQUE REFERENCES public.restaurants(id) ON DELETE CASCADE,
   owner_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
-  plan_name TEXT NOT NULL DEFAULT 'Intrahelp Restaurant Plan (Internal Testing)',
-  monthly_amount NUMERIC(10, 2) NOT NULL DEFAULT 0.00 CHECK (monthly_amount >= 0),
+  plan_name TEXT NOT NULL DEFAULT 'Intrahelp Restaurant Plan (₹5,000/month)',
+  monthly_amount NUMERIC(10, 2) NOT NULL DEFAULT 5000.00 CHECK (monthly_amount >= 0),
   status TEXT NOT NULL DEFAULT 'pending'
     CHECK (status IN ('pending', 'active', 'expired', 'suspended')),
   start_date TIMESTAMPTZ,
@@ -655,6 +655,80 @@ CREATE TRIGGER trg_menu_items_category_tenant
   FOR EACH ROW
   EXECUTE FUNCTION public.enforce_menu_item_category_tenant();
 
+-- Prevent managers with can_manage_managers from editing their own row or escalating permissions/roles
+CREATE OR REPLACE FUNCTION public.protect_restaurant_member_escalation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_is_admin BOOLEAN := FALSE;
+  v_is_owner BOOLEAN := FALSE;
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  SELECT EXISTS (
+    SELECT 1 FROM public.profiles
+    WHERE id = auth.uid()
+      AND role = 'super_admin'
+      AND account_status = 'active'
+  ) INTO v_is_admin;
+
+  IF v_is_admin THEN
+    RETURN NEW;
+  END IF;
+
+  SELECT EXISTS (
+    SELECT 1 FROM public.restaurants r
+    JOIN public.profiles p ON p.id = r.owner_id
+    WHERE r.id = NEW.restaurant_id
+      AND r.owner_id = auth.uid()
+      AND p.account_status = 'active'
+  ) INTO v_is_owner;
+
+  IF v_is_owner THEN
+    IF NEW.member_role = 'owner' AND NEW.user_id <> auth.uid() THEN
+      RAISE EXCEPTION 'Forbidden: only Super Admin can assign restaurant ownership';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  -- Caller is a delegated manager (not owner/admin)
+  IF NEW.user_id = auth.uid() THEN
+    RAISE EXCEPTION 'Forbidden: managers cannot modify their own membership or permissions';
+  END IF;
+
+  IF NEW.member_role <> 'manager' THEN
+    RAISE EXCEPTION 'Forbidden: managers cannot assign owner role';
+  END IF;
+
+  IF TG_OP = 'UPDATE' AND NEW.permissions IS DISTINCT FROM OLD.permissions THEN
+    RAISE EXCEPTION 'Forbidden: only the restaurant owner can modify manager permissions';
+  END IF;
+
+  IF TG_OP = 'INSERT' AND (
+    COALESCE((NEW.permissions ->> 'can_edit_prices')::BOOLEAN, FALSE)
+    OR COALESCE((NEW.permissions ->> 'can_edit_items')::BOOLEAN, FALSE)
+    OR COALESCE((NEW.permissions ->> 'can_complete_orders')::BOOLEAN, FALSE)
+    OR COALESCE((NEW.permissions ->> 'can_view_analytics')::BOOLEAN, FALSE)
+    OR COALESCE((NEW.permissions ->> 'can_manage_managers')::BOOLEAN, FALSE)
+  ) THEN
+    RAISE EXCEPTION 'Forbidden: only the restaurant owner can grant elevated manager permissions';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_restaurant_members_protect_escalation ON public.restaurant_members;
+CREATE TRIGGER trg_restaurant_members_protect_escalation
+  BEFORE INSERT OR UPDATE ON public.restaurant_members
+  FOR EACH ROW
+  EXECUTE FUNCTION public.protect_restaurant_member_escalation();
+
 -- Auto-create default settings, owner membership, and PENDING subscription (NO free trial, NO auto-activation)
 CREATE OR REPLACE FUNCTION public.handle_new_restaurant()
 RETURNS TRIGGER
@@ -697,12 +771,12 @@ BEGIN
   VALUES (
     NEW.id,
     NEW.owner_id,
-    'Intrahelp Restaurant Plan (Internal Testing)',
-    0.00,
+    'Intrahelp Restaurant Plan (₹5,000/month)',
+    5000.00,
     'pending',
     NULL,
     NULL,
-    'Awaiting manual Super Admin activation (no automatic trial)'
+    'Awaiting manual Super Admin activation (no automatic trial or online billing)'
   )
   ON CONFLICT (restaurant_id) DO NOTHING
   RETURNING id INTO v_sub_id;
@@ -742,6 +816,7 @@ REVOKE ALL ON FUNCTION public.handle_new_user() FROM PUBLIC, anon, authenticated
 REVOKE ALL ON FUNCTION public.prevent_profile_role_escalation() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.protect_order_immutable_fields() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.enforce_menu_item_category_tenant() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.protect_restaurant_member_escalation() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.handle_new_restaurant() FROM PUBLIC, anon, authenticated;
 
 -- Enable Supabase Realtime on orders, order_items, order_status_history, subscriptions

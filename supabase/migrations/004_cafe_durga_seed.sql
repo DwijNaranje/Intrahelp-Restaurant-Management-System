@@ -1,15 +1,20 @@
 -- ============================================================================
--- Café Durga — Hinjawadi Branch Initial Restaurant, 18 Categories, Menu & Tables
+-- Café Durga — Hinjawadi Branch Complete Authoritative Menu, Categories & Tables
 -- Migration: 004_cafe_durga_seed.sql
 -- Execution Order: 4 of 4 (Run AFTER 001, 002, and 003)
--- Non-destructive & idempotent: Uses ON CONFLICT DO NOTHING so existing edits
--- made by the owner are never overwritten.
 --
--- IMPORTANT NOTE ON MENU PRICES:
--- Because the printed menu image attachment was not received in the workspace,
--- every seeded item is explicitly flagged with needs_owner_verification = TRUE
--- so the Owner can verify or update each dish name & rupee price directly in
--- the Owner Dashboard -> Menu Management tab.
+-- SOURCE OF TRUTH:
+--   Extracted directly from the original Café Durga Hinjawadi Branch printed
+--   menu card (18 categories, 162 items: 156 regular dishes + 6 extra charges).
+--
+-- DATA SAFETY & IDEMPOTENCY:
+--   - Never drops tables, truncates data, or deletes orders/order history.
+--   - Uses ON CONFLICT DO NOTHING for restaurant, categories, tables, and
+--     owner-edited menu items so subsequent re-runs never overwrite edits.
+--   - Only updates pre-existing unverified starter placeholders
+--     (needs_owner_verification = TRUE AND verification_note LIKE '%Verify exact printed menu price%').
+--   - Subscription stays in 'pending' status (₹5,000/month plan; NO free trial,
+--     NO automatic activation — Super Admin activates manually in /admin).
 -- ============================================================================
 
 DO $$
@@ -41,225 +46,402 @@ BEGIN
     'Café Durga',
     'cafe-durga',
     'Hinjawadi Branch',
-    'Pune''s beloved neighborhood café serving signature cold coffee, hot snacks, South Indian classics, Pav Bhaji, Thalis, sandwiches, and Indo-Chinese favourites.',
+    'Café Durga – Hinjawadi Branch, Pune. Brand owned by Kapil Anil Kulkarni. Serving Cold Coffee, Snacks, South Indian, Pav Bhaji, Sandwiches, Thalis, Parathas, Pizza & Burger, and Chinese.',
     'Hinjawadi, Pune, Maharashtra (Update exact street address in Owner Dashboard)',
     'Pune',
     'Maharashtra',
-    '9090145955',
+    '9090149595',
     '7770013030',
-    '919090145955',
+    '919090149595',
     FALSE,
     'Update opening hours in Owner Dashboard',
     'Good Food. Great Moments.',
-    'Welcome to Café Durga, Hinjawadi Branch. From our iconic chilled cold coffee to sizzling butter pav bhaji, crisp dosas, and hearty thalis—browse the live menu and order straight from your table.',
-    'Café Durga brings Pune''s favourite all-day café culture to Hinjawadi—pairing freshly brewed beverages and quick snacks with comforting South Indian, North Indian, and Indo-Chinese meals in a warm, welcoming space for students, IT professionals, and families.',
+    'Welcome to Café Durga, Hinjawadi Branch. Scan your table QR code, browse our complete menu with transparent prices, and send your order directly on WhatsApp.',
+    'Café Durga brings Pune''s favourite all-day café culture to Hinjawadi—serving signature cold coffee, hot beverages, snacks, South Indian classics, Pav Bhaji, sandwiches, thalis, parathas, and Chinese favourites. Please allow 15 minutes for fresh preparation.',
     TRUE
   )
   ON CONFLICT (slug) DO NOTHING;
 
   SELECT id INTO v_rest_id FROM public.restaurants WHERE slug = 'cafe-durga' LIMIT 1;
 
-  -- Activate internal development testing access for Café Durga (manual Super Admin testing state)
+  -- Safely fix transposed initial phone number only if still holding the old unverified placeholder
+  UPDATE public.restaurants
+  SET
+    contact_number = '9090149595',
+    whatsapp_number = CASE WHEN whatsapp_number = '919090145955' THEN '919090149595' ELSE whatsapp_number END
+  WHERE id = v_rest_id
+    AND contact_number = '9090145955'
+    AND whatsapp_verified = FALSE;
+
+  -- Ensure subscription uses ₹5,000/month reference tariff (DO NOT auto-activate; Super Admin controls status)
   UPDATE public.subscriptions
   SET
-    status = 'active',
-    plan_name = 'Intrahelp Internal Testing Access',
-    start_date = COALESCE(start_date, NOW()),
-    notes = 'Enabled for internal Café Durga development testing (no free trial / no online billing)'
+    plan_name = 'Intrahelp Restaurant Plan (₹5,000/month)',
+    monthly_amount = 5000.00
   WHERE restaurant_id = v_rest_id
-    AND status = 'pending';
+    AND monthly_amount = 0.00;
 
-  -- Ensure restaurant_settings reflects Café Durga defaults
+  -- Ensure restaurant_settings reflects Café Durga defaults without overwriting custom owner edits
   UPDATE public.restaurant_settings
   SET
-    whatsapp_order_prefix = 'NEW ORDER - CAFE DURGA',
-    require_customer_phone = TRUE,
-    allow_walkin_orders = FALSE
+    whatsapp_order_prefix = COALESCE(NULLIF(trim(whatsapp_order_prefix), ''), 'NEW ORDER - CAFE DURGA'),
+    tax_note = CASE
+      WHEN trim(COALESCE(tax_note, '')) = '' THEN 'Note: Please give us 15 mins to serve you.'
+      ELSE tax_note
+    END
   WHERE restaurant_id = v_rest_id;
 
-  -- 2. Seed all 18 Café Durga menu categories (in menu order)
+  -- 2. Seed all 18 Café Durga printed menu categories (exact menu order)
   INSERT INTO public.menu_categories (restaurant_id, name, description, display_order, is_active, is_extras_category)
   VALUES
-    (v_rest_id, 'Beverages', 'Signature cold coffee, hot tea, shakes and refreshers', 1, TRUE, FALSE),
-    (v_rest_id, 'Pasta & Fries', 'Creamy pastas and crisp golden fries', 2, TRUE, FALSE),
-    (v_rest_id, 'Pav Bhaji', 'Mumbai-Pune style butter pav bhaji and pulao', 3, TRUE, FALSE),
-    (v_rest_id, 'Café Durga Special', 'House signature combinations and customer favourites', 4, TRUE, FALSE),
-    (v_rest_id, 'Snacks', 'Quick bites, Maggi, vada pav, misal and evening snacks', 5, TRUE, FALSE),
-    (v_rest_id, 'Main Course', 'Rich Indian curries, paneer dishes and dals', 6, TRUE, FALSE),
-    (v_rest_id, 'Rice', 'Steamed rice, jeera rice, dal khichdi and pulao', 7, TRUE, FALSE),
-    (v_rest_id, 'Sandwiches', 'Freshly assembled classic café sandwiches', 8, TRUE, FALSE),
-    (v_rest_id, 'Grilled Sandwiches', 'Crisp butter-grilled and cheese-loaded sandwiches', 9, TRUE, FALSE),
-    (v_rest_id, 'Veg Thali', 'Wholesome vegetarian thali meals', 10, TRUE, FALSE),
-    (v_rest_id, 'Egg Thali', 'Homestyle egg curry thali meals', 11, TRUE, FALSE),
-    (v_rest_id, 'Thali', 'Special and deluxe branch thalis', 12, TRUE, FALSE),
-    (v_rest_id, 'South Indian', 'Crispy dosas, uttapam, idli and vada with chutney & sambar', 13, TRUE, FALSE),
-    (v_rest_id, 'Pizza & Burger', 'Freshly baked veg pizzas and café burgers', 14, TRUE, FALSE),
-    (v_rest_id, 'Paratha', 'Stuffed tawa parathas served with curd and pickle', 15, TRUE, FALSE),
-    (v_rest_id, 'Chinese', 'Wok-tossed vegetarian noodles, fried rice and Manchurian', 16, TRUE, FALSE),
-    (v_rest_id, 'Chinese Non-Veg', 'Chicken noodles, chicken fried rice and spicy starters', 17, TRUE, FALSE),
-    (v_rest_id, 'Extra', 'Separately identifiable add-ons and extra charges (cheese, chapati, parcel, dahi vati)', 18, TRUE, TRUE)
+    (v_rest_id, 'Beverages', '', 1, TRUE, FALSE),
+    (v_rest_id, 'Pasta & Fries', '', 2, TRUE, FALSE),
+    (v_rest_id, 'Pav Bhaji', '', 3, TRUE, FALSE),
+    (v_rest_id, 'Café Durga Special', '', 4, TRUE, FALSE),
+    (v_rest_id, 'Snacks', '', 5, TRUE, FALSE),
+    (v_rest_id, 'Main Course', '', 6, TRUE, FALSE),
+    (v_rest_id, 'Rice', '', 7, TRUE, FALSE),
+    (v_rest_id, 'Sandwiches', '', 8, TRUE, FALSE),
+    (v_rest_id, 'Grilled Sandwiches', '', 9, TRUE, FALSE),
+    (v_rest_id, 'Veg Thali', '', 10, TRUE, FALSE),
+    (v_rest_id, 'Egg Thali', '', 11, TRUE, FALSE),
+    (v_rest_id, 'Thali', '', 12, TRUE, FALSE),
+    (v_rest_id, 'South Indian', '', 13, TRUE, FALSE),
+    (v_rest_id, 'Pizza & Burger', '', 14, TRUE, FALSE),
+    (v_rest_id, 'Paratha', '', 15, TRUE, FALSE),
+    (v_rest_id, 'Chinese', '', 16, TRUE, FALSE),
+    (v_rest_id, 'Chinese Non-Veg', '', 17, TRUE, FALSE),
+    (v_rest_id, 'Extra', 'Extra add-ons and additional charges', 18, TRUE, TRUE)
   ON CONFLICT (restaurant_id, lower(trim(name))) DO NOTHING;
 
-  -- Helper block to insert flagged-for-verification starter dishes per category
-  -- (Every item has needs_owner_verification = TRUE until verified against the printed menu card)
+  -- 3. Seed complete authoritative printed menu (162 items across 18 categories)
+  -- Only unverified starter placeholders are updated in-place; owner-edited or verified items are NEVER overwritten.
 
-  -- 1. Beverages
+  -- [1/18] Beverages (22 items)
   SELECT id INTO v_cat_id FROM public.menu_categories WHERE restaurant_id = v_rest_id AND name = 'Beverages';
   INSERT INTO public.menu_items (restaurant_id, category_id, name, description, price, food_type, is_featured, is_extra_charge, needs_owner_verification, verification_note, display_order)
   VALUES
-    (v_rest_id, v_cat_id, 'Cold Coffee', 'Café Durga signature chilled frothy cold coffee', 50, 'veg', TRUE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 1),
-    (v_rest_id, v_cat_id, 'Cold Coffee with Crush', 'Thick cold coffee finished with rich chocolate crush', 65, 'veg', TRUE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 2),
-    (v_rest_id, v_cat_id, 'Hot Coffee', 'Freshly brewed frothy café coffee', 35, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 3),
-    (v_rest_id, v_cat_id, 'Masala Tea', 'Brewed Indian chai infused with ginger and cardamom', 25, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 4)
-  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO NOTHING;
+    (v_rest_id, v_cat_id, 'Cold Coffee', '', 50.00, 'veg', TRUE, FALSE, FALSE, '', 1),
+    (v_rest_id, v_cat_id, 'Strong Cold Coffee', '', 60.00, 'veg', FALSE, FALSE, FALSE, '', 2),
+    (v_rest_id, v_cat_id, 'Cold Coffee With Crush', '', 70.00, 'veg', TRUE, FALSE, FALSE, '', 3),
+    (v_rest_id, v_cat_id, 'Cold Coffee with Ice Cream', '', 85.00, 'veg', FALSE, FALSE, FALSE, '', 4),
+    (v_rest_id, v_cat_id, 'Cold Chocolate', '', 60.00, 'veg', FALSE, FALSE, FALSE, '', 5),
+    (v_rest_id, v_cat_id, 'Cold Milk', '', 40.00, 'veg', FALSE, FALSE, FALSE, '', 6),
+    (v_rest_id, v_cat_id, 'Cold Bournvita', '', 55.00, 'veg', FALSE, FALSE, FALSE, '', 7),
+    (v_rest_id, v_cat_id, 'Thick Cold Coffee', '', 70.00, 'veg', FALSE, FALSE, FALSE, '', 8),
+    (v_rest_id, v_cat_id, 'Thick Cold Coffee With Crush', '', 80.00, 'veg', FALSE, FALSE, FALSE, '', 9),
+    (v_rest_id, v_cat_id, 'Thick Chocolate', '', 70.00, 'veg', FALSE, FALSE, FALSE, '', 10),
+    (v_rest_id, v_cat_id, 'Thick Chocolate with Crush', '', 80.00, 'veg', FALSE, FALSE, FALSE, '', 11),
+    (v_rest_id, v_cat_id, 'Black Coffee', '', 50.00, 'veg', FALSE, FALSE, FALSE, '', 12),
+    (v_rest_id, v_cat_id, 'Hot Bournvita', '', 50.00, 'veg', FALSE, FALSE, FALSE, '', 13),
+    (v_rest_id, v_cat_id, 'Hot Coffee', '', 50.00, 'veg', FALSE, FALSE, FALSE, '', 14),
+    (v_rest_id, v_cat_id, 'Strong Hot Coffee', '', 60.00, 'veg', FALSE, FALSE, FALSE, '', 15),
+    (v_rest_id, v_cat_id, 'Hot Chocolate', '', 60.00, 'veg', FALSE, FALSE, FALSE, '', 16),
+    (v_rest_id, v_cat_id, 'Hot Milk', '', 30.00, 'veg', FALSE, FALSE, FALSE, '', 17),
+    (v_rest_id, v_cat_id, 'Tea', '', 20.00, 'veg', FALSE, FALSE, FALSE, '', 18),
+    (v_rest_id, v_cat_id, 'Masala Tea', '', 25.00, 'veg', FALSE, FALSE, FALSE, '', 19),
+    (v_rest_id, v_cat_id, 'Tea with Bun Maska', '', 60.00, 'veg', FALSE, FALSE, FALSE, '', 20),
+    (v_rest_id, v_cat_id, 'Kitkat Shake', '', 100.00, 'veg', FALSE, FALSE, FALSE, '', 21),
+    (v_rest_id, v_cat_id, 'Oreo Shake', '', 100.00, 'veg', FALSE, FALSE, FALSE, '', 22)
+  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO UPDATE
+  SET price = EXCLUDED.price, description = EXCLUDED.description, needs_owner_verification = FALSE, verification_note = '', display_order = EXCLUDED.display_order
+  WHERE public.menu_items.needs_owner_verification = TRUE
+    AND public.menu_items.verification_note LIKE '%Verify exact printed menu price%';
 
-  -- 2. Pasta & Fries
+  -- [2/18] Pasta & Fries (9 items)
   SELECT id INTO v_cat_id FROM public.menu_categories WHERE restaurant_id = v_rest_id AND name = 'Pasta & Fries';
   INSERT INTO public.menu_items (restaurant_id, category_id, name, description, price, food_type, is_featured, is_extra_charge, needs_owner_verification, verification_note, display_order)
   VALUES
-    (v_rest_id, v_cat_id, 'Salted French Fries', 'Crisp golden potato fries lightly tossed in salt', 80, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 1),
-    (v_rest_id, v_cat_id, 'Peri Peri Fries', 'Crispy fries dusted with tangy peri-peri spice', 100, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 2),
-    (v_rest_id, v_cat_id, 'White Sauce Pasta', 'Penne pasta tossed in creamy cheesy white sauce and herbs', 150, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 3),
-    (v_rest_id, v_cat_id, 'Red Sauce Pasta', 'Penne pasta cooked in spiced tomato basil sauce', 140, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 4)
-  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO NOTHING;
+    (v_rest_id, v_cat_id, 'French Fries', '', 80.00, 'veg', FALSE, FALSE, FALSE, '', 1),
+    (v_rest_id, v_cat_id, 'Masala Fries', '', 110.00, 'veg', FALSE, FALSE, FALSE, '', 2),
+    (v_rest_id, v_cat_id, 'Cheese Fries', '', 130.00, 'veg', FALSE, FALSE, FALSE, '', 3),
+    (v_rest_id, v_cat_id, 'Creamy Cheese Fries', '', 140.00, 'veg', FALSE, FALSE, FALSE, '', 4),
+    (v_rest_id, v_cat_id, 'Peri Peri Fries', '', 120.00, 'veg', FALSE, FALSE, FALSE, '', 5),
+    (v_rest_id, v_cat_id, 'Cheese Shots', '', 110.00, 'veg', FALSE, FALSE, FALSE, '', 6),
+    (v_rest_id, v_cat_id, 'Desi Red Pasta', '', 160.00, 'veg', FALSE, FALSE, FALSE, '', 7),
+    (v_rest_id, v_cat_id, 'Creamy White Pasta', '', 160.00, 'veg', FALSE, FALSE, FALSE, '', 8),
+    (v_rest_id, v_cat_id, 'Chicken Nuggets', '', 140.00, 'non_veg', FALSE, FALSE, FALSE, '', 9)
+  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO UPDATE
+  SET price = EXCLUDED.price, description = EXCLUDED.description, needs_owner_verification = FALSE, verification_note = '', display_order = EXCLUDED.display_order
+  WHERE public.menu_items.needs_owner_verification = TRUE
+    AND public.menu_items.verification_note LIKE '%Verify exact printed menu price%';
 
-  -- 3. Pav Bhaji
+  -- [3/18] Pav Bhaji (7 items: 5 dishes + 2 Extra Pav items marked as extra charges)
   SELECT id INTO v_cat_id FROM public.menu_categories WHERE restaurant_id = v_rest_id AND name = 'Pav Bhaji';
   INSERT INTO public.menu_items (restaurant_id, category_id, name, description, price, food_type, is_featured, is_extra_charge, needs_owner_verification, verification_note, display_order)
   VALUES
-    (v_rest_id, v_cat_id, 'Butter Pav Bhaji', 'Spiced mashed vegetable bhaji topped with butter and 2 toasted pav', 110, 'veg', TRUE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 1),
-    (v_rest_id, v_cat_id, 'Cheese Pav Bhaji', 'Butter pav bhaji loaded with grated cheese', 135, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 2),
-    (v_rest_id, v_cat_id, 'Tawa Pulao', 'Fragrant spiced tawa rice tossed with vegetables and pav bhaji masala', 120, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 3)
-  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO NOTHING;
+    (v_rest_id, v_cat_id, 'Pav Bhaji', '', 110.00, 'veg', TRUE, FALSE, FALSE, '', 1),
+    (v_rest_id, v_cat_id, 'Amul Cheese Pav Bhaji', '', 130.00, 'veg', FALSE, FALSE, FALSE, '', 2),
+    (v_rest_id, v_cat_id, 'Paneer Pav Bhaji', '', 140.00, 'veg', FALSE, FALSE, FALSE, '', 3),
+    (v_rest_id, v_cat_id, 'Masala Pav (single)', '', 50.00, 'veg', FALSE, FALSE, FALSE, '', 4),
+    (v_rest_id, v_cat_id, 'Masala Pav (double)', '', 80.00, 'veg', FALSE, FALSE, FALSE, '', 5),
+    (v_rest_id, v_cat_id, 'Extra Pav (Pav Bhaji 1 Jodi)', '', 20.00, 'veg', FALSE, TRUE, FALSE, '', 6),
+    (v_rest_id, v_cat_id, 'Extra Pav (Misal / Bhurji 1 Jodi)', '', 15.00, 'veg', FALSE, TRUE, FALSE, '', 7)
+  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO UPDATE
+  SET price = EXCLUDED.price, description = EXCLUDED.description, is_extra_charge = EXCLUDED.is_extra_charge, needs_owner_verification = FALSE, verification_note = '', display_order = EXCLUDED.display_order
+  WHERE public.menu_items.needs_owner_verification = TRUE
+    AND public.menu_items.verification_note LIKE '%Verify exact printed menu price%';
 
-  -- 4. Café Durga Special
+  -- [4/18] Café Durga Special (10 items)
   SELECT id INTO v_cat_id FROM public.menu_categories WHERE restaurant_id = v_rest_id AND name = 'Café Durga Special';
   INSERT INTO public.menu_items (restaurant_id, category_id, name, description, price, food_type, is_featured, is_extra_charge, needs_owner_verification, verification_note, display_order)
   VALUES
-    (v_rest_id, v_cat_id, 'Café Durga Special Cold Coffee', 'Extra-thick signature specialty cold coffee', 75, 'veg', TRUE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 1),
-    (v_rest_id, v_cat_id, 'Café Durga Special Grilled Sandwich', 'Three-layer house special grilled cheese & veggie sandwich', 130, 'veg', TRUE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 2)
-  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO NOTHING;
+    (v_rest_id, v_cat_id, 'Egg Bhurji (Single)', '', 80.00, 'egg', FALSE, FALSE, FALSE, '', 1),
+    (v_rest_id, v_cat_id, 'Egg Bhurji (Double)', '', 90.00, 'egg', FALSE, FALSE, FALSE, '', 2),
+    (v_rest_id, v_cat_id, 'Egg Omelette (Single)', '', 50.00, 'egg', FALSE, FALSE, FALSE, '', 3),
+    (v_rest_id, v_cat_id, 'Egg Omelette (Double)', '', 70.00, 'egg', FALSE, FALSE, FALSE, '', 4),
+    (v_rest_id, v_cat_id, 'Egg Half Fry (Single)', '', 50.00, 'egg', FALSE, FALSE, FALSE, '', 5),
+    (v_rest_id, v_cat_id, 'Egg Half Fry (Double)', '', 70.00, 'egg', FALSE, FALSE, FALSE, '', 6),
+    (v_rest_id, v_cat_id, 'Omelette Sandwich', '', 70.00, 'egg', FALSE, FALSE, FALSE, '', 7),
+    (v_rest_id, v_cat_id, 'Bun Omelette', '', 70.00, 'egg', FALSE, FALSE, FALSE, '', 8),
+    (v_rest_id, v_cat_id, 'Paneer Bhurji', '', 90.00, 'veg', TRUE, FALSE, FALSE, '', 9),
+    (v_rest_id, v_cat_id, 'Chicken Kheema Pav', '', 130.00, 'non_veg', FALSE, FALSE, FALSE, '', 10)
+  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO UPDATE
+  SET price = EXCLUDED.price, description = EXCLUDED.description, needs_owner_verification = FALSE, verification_note = '', display_order = EXCLUDED.display_order
+  WHERE public.menu_items.needs_owner_verification = TRUE
+    AND public.menu_items.verification_note LIKE '%Verify exact printed menu price%';
 
-  -- 5. Snacks
+  -- [5/18] Snacks (12 items)
   SELECT id INTO v_cat_id FROM public.menu_categories WHERE restaurant_id = v_rest_id AND name = 'Snacks';
   INSERT INTO public.menu_items (restaurant_id, category_id, name, description, price, food_type, is_featured, is_extra_charge, needs_owner_verification, verification_note, display_order)
   VALUES
-    (v_rest_id, v_cat_id, 'Masala Maggi', 'Classic hot masala Maggi cooked with fresh veggies', 60, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 1),
-    (v_rest_id, v_cat_id, 'Cheese Maggi', 'Hot masala Maggi topped with melted cheese', 80, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 2),
-    (v_rest_id, v_cat_id, 'Misal Pav', 'Puneri spicy usal topped with farsan, onion and 2 pav', 90, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 3),
-    (v_rest_id, v_cat_id, 'Pohe', 'Warm Kanda Pohe garnished with sev, peanuts and coriander', 40, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 4)
-  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO NOTHING;
+    (v_rest_id, v_cat_id, 'Wada Pav', '', 20.00, 'veg', FALSE, FALSE, FALSE, '', 1),
+    (v_rest_id, v_cat_id, 'Pohe', '', 30.00, 'veg', FALSE, FALSE, FALSE, '', 2),
+    (v_rest_id, v_cat_id, 'Upma', '', 30.00, 'veg', FALSE, FALSE, FALSE, '', 3),
+    (v_rest_id, v_cat_id, 'Sabudana Khichadi (Mon. & Thu.)', '', 50.00, 'veg', FALSE, FALSE, FALSE, '', 4),
+    (v_rest_id, v_cat_id, 'Sabudana Vada (Mon. & Thu.)', '', 50.00, 'veg', FALSE, FALSE, FALSE, '', 5),
+    (v_rest_id, v_cat_id, 'Misal Pav', '', 80.00, 'veg', TRUE, FALSE, FALSE, '', 6),
+    (v_rest_id, v_cat_id, 'Maggie', '', 50.00, 'veg', FALSE, FALSE, FALSE, '', 7),
+    (v_rest_id, v_cat_id, 'Masala Maggie', '', 60.00, 'veg', FALSE, FALSE, FALSE, '', 8),
+    (v_rest_id, v_cat_id, 'Cheese Masala Maggie', '', 70.00, 'veg', FALSE, FALSE, FALSE, '', 9),
+    (v_rest_id, v_cat_id, 'Egg Maggie', '', 80.00, 'egg', FALSE, FALSE, FALSE, '', 10),
+    (v_rest_id, v_cat_id, 'Masala Egg Maggie', '', 90.00, 'egg', FALSE, FALSE, FALSE, '', 11),
+    (v_rest_id, v_cat_id, 'Cheese Egg Maggie', '', 110.00, 'egg', FALSE, FALSE, FALSE, '', 12)
+  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO UPDATE
+  SET price = EXCLUDED.price, description = EXCLUDED.description, needs_owner_verification = FALSE, verification_note = '', display_order = EXCLUDED.display_order
+  WHERE public.menu_items.needs_owner_verification = TRUE
+    AND public.menu_items.verification_note LIKE '%Verify exact printed menu price%';
 
-  -- 6. Main Course
+  -- [6/18] Main Course (7 items)
   SELECT id INTO v_cat_id FROM public.menu_categories WHERE restaurant_id = v_rest_id AND name = 'Main Course';
   INSERT INTO public.menu_items (restaurant_id, category_id, name, description, price, food_type, is_featured, is_extra_charge, needs_owner_verification, verification_note, display_order)
   VALUES
-    (v_rest_id, v_cat_id, 'Paneer Butter Masala', 'Soft paneer cubes simmered in velvety tomato-butter gravy', 180, 'veg', TRUE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 1),
-    (v_rest_id, v_cat_id, 'Veg Kolhapuri', 'Mixed vegetables cooked in spicy Kolhapuri masala gravy', 160, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 2),
-    (v_rest_id, v_cat_id, 'Dal Tadka', 'Yellow lentils tempered with ghee, garlic and cumin', 120, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 3)
-  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO NOTHING;
+    (v_rest_id, v_cat_id, 'Mutter Paneer', '', 140.00, 'veg', FALSE, FALSE, FALSE, '', 1),
+    (v_rest_id, v_cat_id, 'Paneer Masala', '', 160.00, 'veg', FALSE, FALSE, FALSE, '', 2),
+    (v_rest_id, v_cat_id, 'Dal Fry', '', 100.00, 'veg', FALSE, FALSE, FALSE, '', 3),
+    (v_rest_id, v_cat_id, 'Dal Tadka', '', 110.00, 'veg', FALSE, FALSE, FALSE, '', 4),
+    (v_rest_id, v_cat_id, 'Anda Curry', '', 140.00, 'egg', FALSE, FALSE, FALSE, '', 5),
+    (v_rest_id, v_cat_id, 'Chicken Masala', '', 190.00, 'non_veg', FALSE, FALSE, FALSE, '', 6),
+    (v_rest_id, v_cat_id, 'Chicken Butter Masala', '', 220.00, 'non_veg', FALSE, FALSE, FALSE, '', 7)
+  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO UPDATE
+  SET price = EXCLUDED.price, description = EXCLUDED.description, needs_owner_verification = FALSE, verification_note = '', display_order = EXCLUDED.display_order
+  WHERE public.menu_items.needs_owner_verification = TRUE
+    AND public.menu_items.verification_note LIKE '%Verify exact printed menu price%';
 
-  -- 7. Rice
+  -- [7/18] Rice (10 items — Jeera Rice printed as "50 / 80" split into Half & Full and flagged for owner label confirmation)
   SELECT id INTO v_cat_id FROM public.menu_categories WHERE restaurant_id = v_rest_id AND name = 'Rice';
   INSERT INTO public.menu_items (restaurant_id, category_id, name, description, price, food_type, is_featured, is_extra_charge, needs_owner_verification, verification_note, display_order)
   VALUES
-    (v_rest_id, v_cat_id, 'Jeera Rice', 'Basmati rice tempered with aromatic cumin seeds', 100, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 1),
-    (v_rest_id, v_cat_id, 'Dal Khichdi', 'Comforting slow-cooked lentil and rice khichdi with tadka', 130, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 2)
-  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO NOTHING;
+    (v_rest_id, v_cat_id, 'Plain Rice', '', 70.00, 'veg', FALSE, FALSE, FALSE, '', 1),
+    (v_rest_id, v_cat_id, 'Dal Khichadi', '', 110.00, 'veg', FALSE, FALSE, FALSE, '', 2),
+    (v_rest_id, v_cat_id, 'Jeera Rice (Half)', '', 50.00, 'veg', FALSE, FALSE, TRUE, 'Printed menu lists "Jeera Rice 50 / 80" — confirm Half/Full portion labels', 3),
+    (v_rest_id, v_cat_id, 'Jeera Rice (Full)', '', 80.00, 'veg', FALSE, FALSE, TRUE, 'Printed menu lists "Jeera Rice 50 / 80" — confirm Half/Full portion labels', 4),
+    (v_rest_id, v_cat_id, 'Fried Rice', '', 100.00, 'veg', FALSE, FALSE, FALSE, '', 5),
+    (v_rest_id, v_cat_id, 'Veg Pulav', '', 120.00, 'veg', FALSE, FALSE, FALSE, '', 6),
+    (v_rest_id, v_cat_id, 'Tawa Pulav', '', 140.00, 'veg', FALSE, FALSE, FALSE, '', 7),
+    (v_rest_id, v_cat_id, 'Paneer Pulav', '', 160.00, 'veg', FALSE, FALSE, FALSE, '', 8),
+    (v_rest_id, v_cat_id, 'Egg Pulav', '', 140.00, 'egg', FALSE, FALSE, FALSE, '', 9),
+    (v_rest_id, v_cat_id, 'Chesse Tawa Pulav', '', 160.00, 'veg', FALSE, FALSE, FALSE, '', 10)
+  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO UPDATE
+  SET price = EXCLUDED.price, description = EXCLUDED.description, needs_owner_verification = EXCLUDED.needs_owner_verification, verification_note = EXCLUDED.verification_note, display_order = EXCLUDED.display_order
+  WHERE public.menu_items.needs_owner_verification = TRUE
+    AND public.menu_items.verification_note LIKE '%Verify exact printed menu price%';
 
-  -- 8. Sandwiches
+  -- [8/18] Sandwiches (9 items)
   SELECT id INTO v_cat_id FROM public.menu_categories WHERE restaurant_id = v_rest_id AND name = 'Sandwiches';
   INSERT INTO public.menu_items (restaurant_id, category_id, name, description, price, food_type, is_featured, is_extra_charge, needs_owner_verification, verification_note, display_order)
   VALUES
-    (v_rest_id, v_cat_id, 'Veg Sandwich', 'Fresh cucumber, tomato, potato and green chutney sandwich', 60, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 1),
-    (v_rest_id, v_cat_id, 'Veg Cheese Sandwich', 'Garden veggie sandwich layered with cheese slice', 80, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 2)
-  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO NOTHING;
+    (v_rest_id, v_cat_id, 'Veg Sandwich', '', 70.00, 'veg', FALSE, FALSE, FALSE, '', 1),
+    (v_rest_id, v_cat_id, 'Veg Cheese Sandwich', '', 90.00, 'veg', FALSE, FALSE, FALSE, '', 2),
+    (v_rest_id, v_cat_id, 'Club Sandwich', '', 100.00, 'veg', FALSE, FALSE, FALSE, '', 3),
+    (v_rest_id, v_cat_id, 'Club Cheese Sandwich', '', 110.00, 'veg', FALSE, FALSE, FALSE, '', 4),
+    (v_rest_id, v_cat_id, 'Cheese Jam Bread', '', 60.00, 'veg', FALSE, FALSE, FALSE, '', 5),
+    (v_rest_id, v_cat_id, 'Bun Maska', '', 40.00, 'veg', FALSE, FALSE, FALSE, '', 6),
+    (v_rest_id, v_cat_id, 'Bun Jam', '', 40.00, 'veg', FALSE, FALSE, FALSE, '', 7),
+    (v_rest_id, v_cat_id, 'Bread Butter', '', 55.00, 'veg', FALSE, FALSE, FALSE, '', 8),
+    (v_rest_id, v_cat_id, 'Bread Butter Jam', '', 70.00, 'veg', FALSE, FALSE, FALSE, '', 9)
+  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO UPDATE
+  SET price = EXCLUDED.price, description = EXCLUDED.description, needs_owner_verification = FALSE, verification_note = '', display_order = EXCLUDED.display_order
+  WHERE public.menu_items.needs_owner_verification = TRUE
+    AND public.menu_items.verification_note LIKE '%Verify exact printed menu price%';
 
-  -- 9. Grilled Sandwiches
+  -- [9/18] Grilled Sandwiches (10 items)
   SELECT id INTO v_cat_id FROM public.menu_categories WHERE restaurant_id = v_rest_id AND name = 'Grilled Sandwiches';
   INSERT INTO public.menu_items (restaurant_id, category_id, name, description, price, food_type, is_featured, is_extra_charge, needs_owner_verification, verification_note, display_order)
   VALUES
-    (v_rest_id, v_cat_id, 'Veg Cheese Grilled Sandwich', 'Crisp butter-grilled sandwich stuffed with spiced veggies and melted cheese', 110, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 1),
-    (v_rest_id, v_cat_id, 'Paneer Tikka Grilled Sandwich', 'Grilled sandwich packed with smoky spiced paneer filling', 130, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 2)
-  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO NOTHING;
+    (v_rest_id, v_cat_id, 'Veg Sandwich', '', 80.00, 'veg', FALSE, FALSE, FALSE, '', 1),
+    (v_rest_id, v_cat_id, 'Veg Cheese Sandwich', '', 100.00, 'veg', FALSE, FALSE, FALSE, '', 2),
+    (v_rest_id, v_cat_id, 'Corn Sandwich', '', 90.00, 'veg', FALSE, FALSE, FALSE, '', 3),
+    (v_rest_id, v_cat_id, 'Corn Cheese Sandwich', '', 100.00, 'veg', FALSE, FALSE, FALSE, '', 4),
+    (v_rest_id, v_cat_id, 'Club Sandwich', '', 110.00, 'veg', FALSE, FALSE, FALSE, '', 5),
+    (v_rest_id, v_cat_id, 'Club Cheese Sandwich', '', 120.00, 'veg', FALSE, FALSE, FALSE, '', 6),
+    (v_rest_id, v_cat_id, 'Paneer Sandwich', '', 140.00, 'veg', FALSE, FALSE, FALSE, '', 7),
+    (v_rest_id, v_cat_id, 'Paneer Cheese Sandwich', '', 160.00, 'veg', FALSE, FALSE, FALSE, '', 8),
+    (v_rest_id, v_cat_id, 'Chocolate Sandwich', '', 100.00, 'veg', FALSE, FALSE, FALSE, '', 9),
+    (v_rest_id, v_cat_id, 'Chicken Kheema Sandwich', '', 160.00, 'non_veg', FALSE, FALSE, FALSE, '', 10)
+  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO UPDATE
+  SET price = EXCLUDED.price, description = EXCLUDED.description, needs_owner_verification = FALSE, verification_note = '', display_order = EXCLUDED.display_order
+  WHERE public.menu_items.needs_owner_verification = TRUE
+    AND public.menu_items.verification_note LIKE '%Verify exact printed menu price%';
 
-  -- 10. Veg Thali
+  -- [10/18] Veg Thali (1 item — exact printed thali components)
   SELECT id INTO v_cat_id FROM public.menu_categories WHERE restaurant_id = v_rest_id AND name = 'Veg Thali';
   INSERT INTO public.menu_items (restaurant_id, category_id, name, description, price, food_type, is_featured, is_extra_charge, needs_owner_verification, verification_note, display_order)
   VALUES
-    (v_rest_id, v_cat_id, 'Regular Veg Thali', '2 Bhaji, Dal, Rice, 3 Chapati, Papad and Salad', 130, 'veg', TRUE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 1),
-    (v_rest_id, v_cat_id, 'Special Paneer Veg Thali', 'Paneer Gravy, Dry Sabji, Dal Fry, Jeera Rice, 3 Chapati, Sweet & Papad', 170, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 2)
-  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO NOTHING;
+    (v_rest_id, v_cat_id, 'Veg Thali', '3 Chapati, Rice, Dal, Veg Gravy, Dry Subji, Salad, Papad, Curd, Pickle', 120.00, 'veg', TRUE, FALSE, FALSE, '', 1)
+  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO UPDATE
+  SET price = EXCLUDED.price, description = EXCLUDED.description, needs_owner_verification = FALSE, verification_note = '', display_order = EXCLUDED.display_order
+  WHERE public.menu_items.needs_owner_verification = TRUE
+    AND public.menu_items.verification_note LIKE '%Verify exact printed menu price%';
 
-  -- 11. Egg Thali
+  -- [11/18] Egg Thali (1 item — exact printed thali components)
   SELECT id INTO v_cat_id FROM public.menu_categories WHERE restaurant_id = v_rest_id AND name = 'Egg Thali';
   INSERT INTO public.menu_items (restaurant_id, category_id, name, description, price, food_type, is_featured, is_extra_charge, needs_owner_verification, verification_note, display_order)
   VALUES
-    (v_rest_id, v_cat_id, 'Egg Curry Thali', '2-Egg spiced curry, steamed rice, 3 chapatis and salad', 150, 'egg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 1)
-  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO NOTHING;
+    (v_rest_id, v_cat_id, 'Egg Thali', 'Egg Curry/Masala Curry Unltd, 3 Chapati, Rice, Salad, Papad, Pickle', 140.00, 'egg', FALSE, FALSE, FALSE, '', 1)
+  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO UPDATE
+  SET price = EXCLUDED.price, description = EXCLUDED.description, needs_owner_verification = FALSE, verification_note = '', display_order = EXCLUDED.display_order
+  WHERE public.menu_items.needs_owner_verification = TRUE
+    AND public.menu_items.verification_note LIKE '%Verify exact printed menu price%';
 
-  -- 12. Thali
+  -- [12/18] Thali (1 item — Chicken Thali with exact printed components)
   SELECT id INTO v_cat_id FROM public.menu_categories WHERE restaurant_id = v_rest_id AND name = 'Thali';
   INSERT INTO public.menu_items (restaurant_id, category_id, name, description, price, food_type, is_featured, is_extra_charge, needs_owner_verification, verification_note, display_order)
   VALUES
-    (v_rest_id, v_cat_id, 'Café Durga Deluxe Thali', 'Full assorted meal platter with chef special gravies, rice, chapatis and sweet', 190, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 1)
-  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO NOTHING;
+    (v_rest_id, v_cat_id, 'Chicken Thali', '3 Chapati, Rice, Chicken Gravy', 190.00, 'non_veg', FALSE, FALSE, FALSE, '', 1)
+  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO UPDATE
+  SET price = EXCLUDED.price, description = EXCLUDED.description, needs_owner_verification = FALSE, verification_note = '', display_order = EXCLUDED.display_order
+  WHERE public.menu_items.needs_owner_verification = TRUE
+    AND public.menu_items.verification_note LIKE '%Verify exact printed menu price%';
 
-  -- 13. South Indian
+  -- [13/18] South Indian (20 items)
   SELECT id INTO v_cat_id FROM public.menu_categories WHERE restaurant_id = v_rest_id AND name = 'South Indian';
   INSERT INTO public.menu_items (restaurant_id, category_id, name, description, price, food_type, is_featured, is_extra_charge, needs_owner_verification, verification_note, display_order)
   VALUES
-    (v_rest_id, v_cat_id, 'Masala Dosa', 'Crisp golden dosa stuffed with spiced potato bhaji, served with sambar & chutney', 85, 'veg', TRUE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 1),
-    (v_rest_id, v_cat_id, 'Mysore Masala Dosa', 'Crispy dosa layered with spicy Mysore red chutney and potato filling', 105, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 2),
-    (v_rest_id, v_cat_id, 'Onion Uttapam', 'Soft thick dosa topped with fresh onions, tomatoes and coriander', 90, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 3),
-    (v_rest_id, v_cat_id, 'Idli Sambar', 'Steamed fluffy rice cakes served with hot sambar and coconut chutney', 65, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 4)
-  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO NOTHING;
+    (v_rest_id, v_cat_id, 'Wada Sambar', '', 50.00, 'veg', FALSE, FALSE, FALSE, '', 1),
+    (v_rest_id, v_cat_id, 'Idli Wada Sambar', '', 60.00, 'veg', FALSE, FALSE, FALSE, '', 2),
+    (v_rest_id, v_cat_id, 'Idli Sambar', '', 60.00, 'veg', FALSE, FALSE, FALSE, '', 3),
+    (v_rest_id, v_cat_id, 'Plain Dosa', '', 60.00, 'veg', FALSE, FALSE, FALSE, '', 4),
+    (v_rest_id, v_cat_id, 'Plain Cheese Dosa', '', 90.00, 'veg', FALSE, FALSE, FALSE, '', 5),
+    (v_rest_id, v_cat_id, 'Plain Butter Dosa', '', 70.00, 'veg', FALSE, FALSE, FALSE, '', 6),
+    (v_rest_id, v_cat_id, 'Masala Butter Dosa', '', 80.00, 'veg', FALSE, FALSE, FALSE, '', 7),
+    (v_rest_id, v_cat_id, 'Masala Dosa', '', 75.00, 'veg', TRUE, FALSE, FALSE, '', 8),
+    (v_rest_id, v_cat_id, 'Masala Cheese Dosa', '', 95.00, 'veg', FALSE, FALSE, FALSE, '', 9),
+    (v_rest_id, v_cat_id, 'Schezwan Masala Dosa', '', 100.00, 'veg', FALSE, FALSE, FALSE, '', 10),
+    (v_rest_id, v_cat_id, 'Cut Dosa', '', 90.00, 'veg', FALSE, FALSE, FALSE, '', 11),
+    (v_rest_id, v_cat_id, 'Cut Cheese Dosa', '', 90.00, 'veg', FALSE, FALSE, TRUE, 'Printed menu lists 90.00 (same as Cut Dosa) — confirm if 90.00 is intended', 12),
+    (v_rest_id, v_cat_id, 'Loni Spanj Dosa', '', 70.00, 'veg', FALSE, FALSE, FALSE, '', 13),
+    (v_rest_id, v_cat_id, 'Onion Uttappa', '', 80.00, 'veg', FALSE, FALSE, FALSE, '', 14),
+    (v_rest_id, v_cat_id, 'Onion Cheese Uttappa', '', 100.00, 'veg', FALSE, FALSE, FALSE, '', 15),
+    (v_rest_id, v_cat_id, 'Tomato Uttappa', '', 80.00, 'veg', FALSE, FALSE, FALSE, '', 16),
+    (v_rest_id, v_cat_id, 'Tomato Cheese Uttappa', '', 100.00, 'veg', FALSE, FALSE, FALSE, '', 17),
+    (v_rest_id, v_cat_id, 'Onion Tomato Uttappa', '', 90.00, 'veg', FALSE, FALSE, FALSE, '', 18),
+    (v_rest_id, v_cat_id, 'Mysore Masala Dosa', '', 100.00, 'veg', FALSE, FALSE, FALSE, '', 19),
+    (v_rest_id, v_cat_id, 'Mysore Masala Cheese Dosa', '', 120.00, 'veg', FALSE, FALSE, FALSE, '', 20)
+  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO UPDATE
+  SET price = EXCLUDED.price, description = EXCLUDED.description, needs_owner_verification = EXCLUDED.needs_owner_verification, verification_note = EXCLUDED.verification_note, display_order = EXCLUDED.display_order
+  WHERE public.menu_items.needs_owner_verification = TRUE
+    AND public.menu_items.verification_note LIKE '%Verify exact printed menu price%';
 
-  -- 14. Pizza & Burger
+  -- [14/18] Pizza & Burger (10 items)
   SELECT id INTO v_cat_id FROM public.menu_categories WHERE restaurant_id = v_rest_id AND name = 'Pizza & Burger';
   INSERT INTO public.menu_items (restaurant_id, category_id, name, description, price, food_type, is_featured, is_extra_charge, needs_owner_verification, verification_note, display_order)
   VALUES
-    (v_rest_id, v_cat_id, 'Veg Cheese Pizza', 'Baked crust topped with pizza sauce, bell peppers, onions and mozzarella', 150, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 1),
-    (v_rest_id, v_cat_id, 'Veg Cheese Burger', 'Crispy herb-potato patty with cheese slice, lettuce and café mayo', 90, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 2)
-  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO NOTHING;
+    (v_rest_id, v_cat_id, 'Crispy Veg Burger', '', 90.00, 'veg', FALSE, FALSE, FALSE, '', 1),
+    (v_rest_id, v_cat_id, 'Paneer Crispy Burger', '', 110.00, 'veg', FALSE, FALSE, FALSE, '', 2),
+    (v_rest_id, v_cat_id, 'Veggie Double patty', '', 140.00, 'veg', FALSE, FALSE, FALSE, '', 3),
+    (v_rest_id, v_cat_id, 'Aloo Tikki Burger', '', 80.00, 'veg', FALSE, FALSE, FALSE, '', 4),
+    (v_rest_id, v_cat_id, 'Chicken Burger', '', 150.00, 'non_veg', FALSE, FALSE, FALSE, '', 5),
+    (v_rest_id, v_cat_id, 'Cheese Corn Pizza', '', 140.00, 'veg', FALSE, FALSE, FALSE, '', 6),
+    (v_rest_id, v_cat_id, 'Farmland Pizza', '', 150.00, 'veg', FALSE, FALSE, FALSE, '', 7),
+    (v_rest_id, v_cat_id, 'Paneer Tandoori Pizza', '', 160.00, 'veg', FALSE, FALSE, FALSE, '', 8),
+    (v_rest_id, v_cat_id, 'Margherrita Pizza', '', 130.00, 'veg', FALSE, FALSE, FALSE, '', 9),
+    (v_rest_id, v_cat_id, 'Indo - Italian Pizza', '', 150.00, 'veg', FALSE, FALSE, FALSE, '', 10)
+  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO UPDATE
+  SET price = EXCLUDED.price, description = EXCLUDED.description, needs_owner_verification = FALSE, verification_note = '', display_order = EXCLUDED.display_order
+  WHERE public.menu_items.needs_owner_verification = TRUE
+    AND public.menu_items.verification_note LIKE '%Verify exact printed menu price%';
 
-  -- 15. Paratha
+  -- [15/18] Paratha (4 items)
   SELECT id INTO v_cat_id FROM public.menu_categories WHERE restaurant_id = v_rest_id AND name = 'Paratha';
   INSERT INTO public.menu_items (restaurant_id, category_id, name, description, price, food_type, is_featured, is_extra_charge, needs_owner_verification, verification_note, display_order)
   VALUES
-    (v_rest_id, v_cat_id, 'Aloo Paratha', 'Whole-wheat paratha stuffed with spiced mashed potato, served with curd & pickle', 85, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 1),
-    (v_rest_id, v_cat_id, 'Paneer Paratha', 'Stuffed grated paneer paratha roasted with butter', 110, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 2)
-  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO NOTHING;
+    (v_rest_id, v_cat_id, 'Aloo Paratha', '', 100.00, 'veg', FALSE, FALSE, FALSE, '', 1),
+    (v_rest_id, v_cat_id, 'Gobi Paratha', '', 90.00, 'veg', FALSE, FALSE, FALSE, '', 2),
+    (v_rest_id, v_cat_id, 'Paneer Paratha', '', 120.00, 'veg', FALSE, FALSE, FALSE, '', 3),
+    (v_rest_id, v_cat_id, 'Paneer Chees Paratha', '', 130.00, 'veg', FALSE, FALSE, FALSE, '', 4)
+  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO UPDATE
+  SET price = EXCLUDED.price, description = EXCLUDED.description, needs_owner_verification = FALSE, verification_note = '', display_order = EXCLUDED.display_order
+  WHERE public.menu_items.needs_owner_verification = TRUE
+    AND public.menu_items.verification_note LIKE '%Verify exact printed menu price%';
 
-  -- 16. Chinese
+  -- [16/18] Chinese (17 items)
   SELECT id INTO v_cat_id FROM public.menu_categories WHERE restaurant_id = v_rest_id AND name = 'Chinese';
   INSERT INTO public.menu_items (restaurant_id, category_id, name, description, price, food_type, is_featured, is_extra_charge, needs_owner_verification, verification_note, display_order)
   VALUES
-    (v_rest_id, v_cat_id, 'Veg Hakka Noodles', 'Wok-tossed noodles with crunchy cabbage, bell peppers and soy sauce', 120, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 1),
-    (v_rest_id, v_cat_id, 'Veg Schezwan Fried Rice', 'Fiery wok-tossed rice with house Schezwan sauce and veggies', 130, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 2),
-    (v_rest_id, v_cat_id, 'Veg Manchurian Dry', 'Crisp vegetable balls tossed in garlic-soy Manchurian sauce', 125, 'veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 3)
-  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO NOTHING;
+    (v_rest_id, v_cat_id, 'Paneer Chilly', '', 170.00, 'veg', FALSE, FALSE, FALSE, '', 1),
+    (v_rest_id, v_cat_id, 'Paneer 65', '', 170.00, 'veg', FALSE, FALSE, FALSE, '', 2),
+    (v_rest_id, v_cat_id, 'Paneer Crispy', '', 160.00, 'veg', FALSE, FALSE, FALSE, '', 3),
+    (v_rest_id, v_cat_id, 'Veg Noodle Fried Rice', '', 130.00, 'veg', FALSE, FALSE, FALSE, '', 4),
+    (v_rest_id, v_cat_id, 'Veg Fried Rice', '', 120.00, 'veg', FALSE, FALSE, FALSE, '', 5),
+    (v_rest_id, v_cat_id, 'Mushroom Fried Rice', '', 140.00, 'veg', FALSE, FALSE, FALSE, '', 6),
+    (v_rest_id, v_cat_id, 'Mushroom Noodle Fried Rice', '', 150.00, 'veg', FALSE, FALSE, FALSE, '', 7),
+    (v_rest_id, v_cat_id, 'Veg Schezwan Fried Rice', '', 130.00, 'veg', FALSE, FALSE, FALSE, '', 8),
+    (v_rest_id, v_cat_id, 'Veg Schezwan Noodle Rice', '', 150.00, 'veg', FALSE, FALSE, FALSE, '', 9),
+    (v_rest_id, v_cat_id, 'Manchurian Fried Rice', '', 140.00, 'veg', FALSE, FALSE, FALSE, '', 10),
+    (v_rest_id, v_cat_id, 'Egg Fried Rice', '', 140.00, 'egg', FALSE, FALSE, FALSE, '', 11),
+    (v_rest_id, v_cat_id, 'Tripple Schezwan Fried Rice', '', 140.00, 'veg', FALSE, FALSE, FALSE, '', 12),
+    (v_rest_id, v_cat_id, 'Veg Manchurian Noodles', '', 130.00, 'veg', FALSE, FALSE, FALSE, '', 13),
+    (v_rest_id, v_cat_id, 'Veg Hakka Noodles', '', 110.00, 'veg', FALSE, FALSE, FALSE, '', 14),
+    (v_rest_id, v_cat_id, 'Manchurian Schezwan Fried Rice', '', 140.00, 'veg', FALSE, FALSE, FALSE, '', 15),
+    (v_rest_id, v_cat_id, 'Schezwan Noodles', '', 130.00, 'veg', FALSE, FALSE, FALSE, '', 16),
+    (v_rest_id, v_cat_id, 'Veg Manchurian Schezwan Noodles', '', 150.00, 'veg', FALSE, FALSE, FALSE, '', 17)
+  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO UPDATE
+  SET price = EXCLUDED.price, description = EXCLUDED.description, needs_owner_verification = FALSE, verification_note = '', display_order = EXCLUDED.display_order
+  WHERE public.menu_items.needs_owner_verification = TRUE
+    AND public.menu_items.verification_note LIKE '%Verify exact printed menu price%';
 
-  -- 17. Chinese Non-Veg
+  -- [17/18] Chinese Non-Veg (8 items)
   SELECT id INTO v_cat_id FROM public.menu_categories WHERE restaurant_id = v_rest_id AND name = 'Chinese Non-Veg';
   INSERT INTO public.menu_items (restaurant_id, category_id, name, description, price, food_type, is_featured, is_extra_charge, needs_owner_verification, verification_note, display_order)
   VALUES
-    (v_rest_id, v_cat_id, 'Chicken Hakka Noodles', 'Wok-tossed noodles with tender shredded chicken and veggies', 150, 'non_veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 1),
-    (v_rest_id, v_cat_id, 'Chicken Fried Rice', 'Fragrant wok-fried rice tossed with egg, chicken and spring onions', 150, 'non_veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 2),
-    (v_rest_id, v_cat_id, 'Chicken Chilli Dry', 'Crispy chicken tossed with capsicum, onions and spicy chilli glaze', 170, 'non_veg', FALSE, FALSE, TRUE, 'Verify exact printed menu price in Owner Dashboard', 3)
-  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO NOTHING;
+    (v_rest_id, v_cat_id, 'Chicken Chilly', '', 210.00, 'non_veg', FALSE, FALSE, FALSE, '', 1),
+    (v_rest_id, v_cat_id, 'Chicken 65', '', 210.00, 'non_veg', FALSE, FALSE, FALSE, '', 2),
+    (v_rest_id, v_cat_id, 'Chicken Fried Rice', '', 180.00, 'non_veg', FALSE, FALSE, FALSE, '', 3),
+    (v_rest_id, v_cat_id, 'Chicken Schezwan Fried Rice', '', 190.00, 'non_veg', FALSE, FALSE, FALSE, '', 4),
+    (v_rest_id, v_cat_id, 'Chicken Tripple Fried Rice', '', 230.00, 'non_veg', FALSE, FALSE, FALSE, '', 5),
+    (v_rest_id, v_cat_id, 'Chicken Hakka Noodles', '', 180.00, 'non_veg', FALSE, FALSE, FALSE, '', 6),
+    (v_rest_id, v_cat_id, 'Chicken Schezwan Noodles', '', 180.00, 'non_veg', FALSE, FALSE, FALSE, '', 7),
+    (v_rest_id, v_cat_id, 'Chicken Tripple Noodles', '', 180.00, 'non_veg', FALSE, FALSE, FALSE, '', 8)
+  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO UPDATE
+  SET price = EXCLUDED.price, description = EXCLUDED.description, needs_owner_verification = FALSE, verification_note = '', display_order = EXCLUDED.display_order
+  WHERE public.menu_items.needs_owner_verification = TRUE
+    AND public.menu_items.verification_note LIKE '%Verify exact printed menu price%';
 
-  -- 18. Extra (Separately identifiable add-ons / extra charges, NOT independent main dishes)
+  -- [18/18] Extra (4 items — separately identifiable extra charges)
   SELECT id INTO v_cat_id FROM public.menu_categories WHERE restaurant_id = v_rest_id AND name = 'Extra';
   INSERT INTO public.menu_items (restaurant_id, category_id, name, description, price, food_type, is_featured, is_extra_charge, needs_owner_verification, verification_note, display_order)
   VALUES
-    (v_rest_id, v_cat_id, 'Extra Cheese', 'Add-on cheese topping for sandwiches, pav bhaji, dosa or Maggi', 25, 'veg', FALSE, TRUE, TRUE, 'Extra charge — verify printed menu price in Owner Dashboard', 1),
-    (v_rest_id, v_cat_id, 'Extra Chapati', 'Additional soft whole-wheat chapati', 15, 'veg', FALSE, TRUE, TRUE, 'Extra charge — verify printed menu price in Owner Dashboard', 2),
-    (v_rest_id, v_cat_id, 'Parcel Charges', 'Takeaway packaging container charge', 10, 'veg', FALSE, TRUE, TRUE, 'Extra charge — verify printed menu price in Owner Dashboard', 3),
-    (v_rest_id, v_cat_id, 'Dahi Vati', 'Side bowl of fresh curd', 20, 'veg', FALSE, TRUE, TRUE, 'Extra charge — verify printed menu price in Owner Dashboard', 4)
-  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO NOTHING;
+    (v_rest_id, v_cat_id, 'Cheese', '', 20.00, 'veg', FALSE, TRUE, FALSE, '', 1),
+    (v_rest_id, v_cat_id, 'Chapati', '', 15.00, 'veg', FALSE, TRUE, FALSE, '', 2),
+    (v_rest_id, v_cat_id, 'Parcel Charges', '', 10.00, 'veg', FALSE, TRUE, FALSE, '', 3),
+    (v_rest_id, v_cat_id, 'Dahi Vati', '', 10.00, 'veg', FALSE, TRUE, FALSE, '', 4)
+  ON CONFLICT (restaurant_id, category_id, lower(trim(name))) DO UPDATE
+  SET price = EXCLUDED.price, description = EXCLUDED.description, is_extra_charge = TRUE, needs_owner_verification = FALSE, verification_note = '', display_order = EXCLUDED.display_order
+  WHERE public.menu_items.needs_owner_verification = TRUE
+    AND public.menu_items.verification_note LIKE '%Verify exact printed menu price%';
 
-  -- 3. Seed 10 dine-in tables with exact Café Durga QR links
+  -- 4. Seed 10 dine-in tables with exact Café Durga QR links
   FOR v_table_num IN 1..10 LOOP
     INSERT INTO public.restaurant_tables (
       restaurant_id,
