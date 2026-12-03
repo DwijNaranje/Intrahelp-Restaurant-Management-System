@@ -246,8 +246,8 @@ export const ManagerLoginPage: React.FC<ManagerLoginPageProps> = ({ onNavigate }
 
           <div className="border-t border-stone-100 pt-4 space-y-2 text-xs text-stone-500 leading-relaxed">
             <p>
-              Need manager access? Ask the Café Durga Owner to assign your Supabase Auth email under{' '}
-              <strong>Owner Dashboard → Managers</strong>.
+              Need manager access? Ask the Café Durga Super Admin to assign your verified Supabase
+              Auth email inside the <strong>Super Admin Portal → Hotel Staff</strong>.
             </p>
             <div className="flex items-center justify-between pt-1">
               <span>Restaurant Owner?</span>

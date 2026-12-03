@@ -8,7 +8,6 @@ import {
   RefreshCw,
   Shield,
   Star,
-  Users,
   UtensilsCrossed,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -16,18 +15,14 @@ import {
   fetchCafeDurgaRestaurant,
   fetchMenuCategories,
   fetchMenuItems,
-  fetchRestaurantManagers,
   fetchRestaurantOrders,
   fetchRestaurantReviews,
   managerUpdateMenuItem,
-  ownerAssignManager,
   subscribeToRestaurantOrders,
-  updateManagerMember,
   updateOrderWorkflow,
 } from '../lib/dataService.ts';
 import {
   dashboardRouteForRole,
-  EMAIL_REGEX,
   isAuthorizedCafeDurgaManager,
 } from '../lib/authRouting.ts';
 import {
@@ -43,7 +38,6 @@ import {
   type Order,
   type OrderStatus,
   type Restaurant,
-  type RestaurantMember,
   type Review,
 } from '../types.ts';
 import { BrandMark } from '../components/BrandMark.tsx';
@@ -55,7 +49,7 @@ interface ManagerDashboardProps {
   onNavigate: (to: string) => void;
 }
 
-type ManagerTab = 'orders' | 'menu' | 'reviews' | 'analytics' | 'team';
+type ManagerTab = 'orders' | 'menu' | 'reviews' | 'analytics';
 
 export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }) => {
   const {
@@ -75,7 +69,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
   const [categories, setCategories] = useState<MenuCategory[]>([]);
   const [items, setItems] = useState<MenuItem[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
-  const [managers, setManagers] = useState<RestaurantMember[]>([]);
 
   const [loadingData, setLoadingData] = useState<boolean>(true);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -92,11 +85,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
   const [editName, setEditName] = useState<string>('');
   const [editDesc, setEditDesc] = useState<string>('');
   const [editPrice, setEditPrice] = useState<string>('');
-
-  // Team assignment (only when can_manage_managers === true)
-  const [newMgrName, setNewMgrName] = useState<string>('');
-  const [newMgrEmail, setNewMgrEmail] = useState<string>('');
-  const [newMgrPhone, setNewMgrPhone] = useState<string>('');
 
   const showToast = useCallback((type: 'ok' | 'err', text: string) => {
     setToast({ type, text });
@@ -149,17 +137,12 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
       setCategories(catRes);
       setItems(itemRes);
       setReviews(revRes);
-
-      if (permissions.can_manage_managers) {
-        const mgrRes = await fetchRestaurantManagers(target.id);
-        setManagers(mgrRes);
-      }
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Unable to load manager workspace.');
     } finally {
       setLoadingData(false);
     }
-  }, [isConfigured, isAuthorizedManager, permissions.can_manage_managers, showToast]);
+  }, [isConfigured, isAuthorizedManager, showToast]);
 
   const handleManualRefresh = useCallback(async () => {
     await refreshProfile();
@@ -289,38 +272,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
     }
   };
 
-  const handleAddPeerManager = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!restaurant || !permissions.can_manage_managers) return;
-    const cleanEmail = newMgrEmail.trim().toLowerCase();
-    if (!EMAIL_REGEX.test(cleanEmail)) {
-      showToast('err', 'Please enter a valid Supabase Auth email address.');
-      return;
-    }
-    if (newMgrName.trim().length < 2) {
-      showToast('err', 'Manager full name must be at least 2 characters.');
-      return;
-    }
-    try {
-      await ownerAssignManager({
-        restaurantId: restaurant.id,
-        email: cleanEmail,
-        displayName: newMgrName,
-        contactPhone: newMgrPhone,
-        permissions: { ...DEFAULT_MANAGER_PERMISSIONS },
-        isActive: true,
-      });
-      const fresh = await fetchRestaurantManagers(restaurant.id);
-      setManagers(fresh);
-      setNewMgrName('');
-      setNewMgrEmail('');
-      setNewMgrPhone('');
-      showToast('ok', `Team manager ${cleanEmail} assigned.`);
-    } catch (err) {
-      showToast('err', err instanceof Error ? err.message : 'Unable to assign manager.');
-    }
-  };
-
   if (authLoading) {
     return (
       <div className="min-h-screen bg-[#FAF9F6] flex items-center justify-center text-sm text-stone-600">
@@ -391,7 +342,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
         <h1 className="font-display text-2xl font-bold text-[#2E1638]">Manager Access Inactive</h1>
         <p className="text-sm text-stone-600 max-w-md">
           Your manager access for {CAFE_DURGA_DISPLAY_NAME} is currently inactive or revoked. Please
-          contact the Café Durga Owner.
+          contact the Café Durga Super Admin.
         </p>
         <button
           type="button"
@@ -423,7 +374,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
       icon: BarChart3,
       visible: permissions.can_view_analytics,
     },
-    { id: 'team', label: 'Team Managers', icon: Users, visible: permissions.can_manage_managers },
   ];
 
   return (
@@ -487,7 +437,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
               {permissions.can_edit_items && <li>• Edit Dish Details</li>}
               {permissions.can_edit_prices && <li>• Edit Dish Prices</li>}
               {permissions.can_view_analytics && <li>• View Analytics</li>}
-              {permissions.can_manage_managers && <li>• Manage Team</li>}
             </ul>
           </div>
 
@@ -948,105 +897,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
                   Branch Order Analytics
                 </h1>
                 <AnalyticsPanel orders={orders} />
-              </div>
-            )}
-
-            {/* TEAM TAB (Permission-Gated) */}
-            {tab === 'team' && permissions.can_manage_managers && (
-              <div className="space-y-6">
-                <div>
-                  <h1 className="font-display text-3xl font-bold text-[#2E1638]">Team Managers</h1>
-                  <p className="text-xs text-stone-600 mt-1">
-                    Assign an existing Supabase Auth user by email to join the Café Durga floor
-                    team.
-                  </p>
-                </div>
-                <form
-                  onSubmit={handleAddPeerManager}
-                  className="bg-white border border-stone-200 rounded-2xl p-5 grid grid-cols-1 md:grid-cols-3 gap-3 items-end"
-                >
-                  <div>
-                    <label className="block text-xs font-medium text-stone-600 mb-1">
-                      Supabase Auth Email *
-                    </label>
-                    <input
-                      type="email"
-                      required
-                      value={newMgrEmail}
-                      onChange={(e) => setNewMgrEmail(e.target.value)}
-                      placeholder="manager@cafedurga.in"
-                      className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-stone-600 mb-1">
-                      Full Name *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      minLength={2}
-                      value={newMgrName}
-                      onChange={(e) => setNewMgrName(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm"
-                    />
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      type="tel"
-                      value={newMgrPhone}
-                      onChange={(e) => setNewMgrPhone(e.target.value)}
-                      placeholder="Phone"
-                      className="flex-1 px-3 py-2 rounded-lg border border-stone-300 text-sm tabular-nums"
-                    />
-                    <button
-                      type="submit"
-                      className="px-4 py-2 rounded-lg bg-[#15803D] text-white text-xs font-semibold shrink-0"
-                    >
-                      Assign
-                    </button>
-                  </div>
-                </form>
-
-                <div className="bg-white border border-stone-200 rounded-2xl divide-y divide-stone-100">
-                  {managers
-                    .filter((m) => m.member_role === 'manager')
-                    .map((m) => (
-                      <div key={m.id} className="p-4 flex items-center justify-between gap-3">
-                        <div>
-                          <p className="font-semibold text-sm text-stone-900">
-                            {m.display_name || m.profile?.full_name}
-                          </p>
-                          <p className="text-xs text-stone-500">{m.profile?.email}</p>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={m.user_id === profile.id}
-                          onClick={() =>
-                            void updateManagerMember(m.id, { is_active: !m.is_active })
-                              .then((updated) =>
-                                setManagers((prev) =>
-                                  prev.map((row) => (row.id === updated.id ? updated : row))
-                                )
-                              )
-                              .catch((err) =>
-                                showToast(
-                                  'err',
-                                  err instanceof Error ? err.message : 'Unable to update status.'
-                                )
-                              )
-                          }
-                          className={`px-3 py-1 rounded-lg text-xs font-semibold border disabled:opacity-50 ${
-                            m.is_active
-                              ? 'bg-emerald-50 border-emerald-200 text-[#15803D]'
-                              : 'bg-stone-100 border-stone-200 text-stone-500'
-                          }`}
-                        >
-                          {m.is_active ? 'Active' : 'Inactive'}
-                        </button>
-                      </div>
-                    ))}
-                </div>
               </div>
             )}
           </>

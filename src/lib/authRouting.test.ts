@@ -779,6 +779,228 @@ export async function runCafeDurgaVerificationSuite(): Promise<{
         );
       },
     },
+    {
+      name: '19. Owner cannot assign a Manager through UI or direct RPC (migration 008 enforces Super Admin-only staff assignment)',
+      fn: () => {
+        const ownerDashSrc = fs.readFileSync(
+          path.join(REPO_ROOT, 'src/pages/OwnerDashboard.tsx'),
+          'utf8'
+        );
+        const forbiddenOwnerTokens = [
+          'owner_assign_manager',
+          'ownerAssignManager',
+          'adminAssignManager',
+          'adminUpdateManagerAssignment',
+          'adminRevokeManagerAssignment',
+          'fetchRestaurantManagers',
+          'updateManagerMember',
+          'revokeManagerMember',
+          'handleAssignManager',
+          'handleRevokeManager',
+          'handleToggleManagerPermission',
+          'handleToggleManagerActive',
+          "tab === 'managers'",
+          "id: 'managers'",
+        ];
+        for (const token of forbiddenOwnerTokens) {
+          assert.ok(
+            !ownerDashSrc.includes(token),
+            `OwnerDashboard.tsx must not contain manager assignment token: ${token}`
+          );
+        }
+
+        const mig008 = fs.readFileSync(
+          path.join(REPO_ROOT, 'supabase/migrations/008_super_admin_only_staff_assignment.sql'),
+          'utf8'
+        );
+        const ownerAssignFnMatch = mig008.match(
+          /CREATE OR REPLACE FUNCTION public\.owner_assign_manager\([\s\S]*?\$\$;/
+        );
+        assert.ok(ownerAssignFnMatch, 'Migration 008 must replace public.owner_assign_manager');
+        const ownerAssignBody = ownerAssignFnMatch[0];
+        assert.ok(
+          ownerAssignBody.includes('IF NOT public.is_super_admin() THEN'),
+          'owner_assign_manager must require public.is_super_admin() unconditionally'
+        );
+        assert.ok(
+          !ownerAssignBody.includes('is_restaurant_owner'),
+          'owner_assign_manager must not allow public.is_restaurant_owner() as an authorization alternative'
+        );
+        assert.ok(
+          !ownerAssignBody.includes('manager_has_permission'),
+          'owner_assign_manager must not allow manager_has_permission() as an authorization alternative'
+        );
+        assert.ok(
+          ownerAssignBody.includes('INNER JOIN auth.users u ON u.id = p.id'),
+          'owner_assign_manager must verify an actual auth.users + public.profiles account'
+        );
+        assert.ok(
+          mig008.includes('REVOKE ALL ON FUNCTION public.owner_assign_manager(UUID, TEXT, TEXT, TEXT, JSONB, BOOLEAN) FROM PUBLIC, anon, authenticated;') &&
+            mig008.includes('GRANT EXECUTE ON FUNCTION public.owner_assign_manager(UUID, TEXT, TEXT, TEXT, JSONB, BOOLEAN) TO authenticated;'),
+          'Migration 008 must revoke and re-grant execute privileges on owner_assign_manager appropriately'
+        );
+
+        // Direct INSERT, UPDATE, DELETE on restaurant_members restricted strictly to Super Admin via RLS & triggers
+        assert.ok(mig008.includes('CREATE POLICY "restaurant_members_insert_super_admin_only"'));
+        assert.ok(mig008.includes('CREATE POLICY "restaurant_members_update_super_admin_only"'));
+        assert.ok(mig008.includes('CREATE POLICY "restaurant_members_delete_super_admin_only"'));
+        assert.ok(mig008.includes('trg_restaurant_members_protect_escalation'));
+        assert.ok(mig008.includes('trg_restaurant_members_protect_delete'));
+      },
+    },
+    {
+      name: '20. Manager cannot assign another Manager through UI, direct table writes, or RPCs',
+      fn: () => {
+        const mgrDashSrc = fs.readFileSync(
+          path.join(REPO_ROOT, 'src/pages/ManagerDashboard.tsx'),
+          'utf8'
+        );
+        const forbiddenManagerTokens = [
+          'owner_assign_manager',
+          'ownerAssignManager',
+          'adminAssignManager',
+          'fetchRestaurantManagers',
+          'updateManagerMember',
+          'revokeManagerMember',
+          'handleAddPeerManager',
+          "tab === 'team'",
+          "id: 'team'",
+          'can_manage_managers',
+        ];
+        for (const token of forbiddenManagerTokens) {
+          assert.ok(
+            !mgrDashSrc.includes(token),
+            `ManagerDashboard.tsx must not contain peer-manager assignment token: ${token}`
+          );
+        }
+
+        const mig008 = fs.readFileSync(
+          path.join(REPO_ROOT, 'supabase/migrations/008_super_admin_only_staff_assignment.sql'),
+          'utf8'
+        );
+        assert.ok(
+          mig008.includes("'can_manage_managers', FALSE") &&
+            mig008.includes("jsonb_set(NEW.permissions, '{can_manage_managers}', 'false'::jsonb, TRUE)"),
+          'Migration 008 must force can_manage_managers = FALSE for all manager rows'
+        );
+        assert.ok(
+          mig008.includes('CREATE OR REPLACE FUNCTION public.admin_update_manager_assignment') &&
+            mig008.includes('CREATE OR REPLACE FUNCTION public.admin_revoke_manager_assignment'),
+          'Migration 008 must gate manager update and revocation strictly inside Super Admin RPCs'
+        );
+      },
+    },
+    {
+      name: '21. Only Super Admin UI can assign Owner/Manager and displays verified Hotel Staff directory',
+      fn: () => {
+        const dataSvcSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/lib/dataService.ts'), 'utf8');
+        assert.ok(!dataSvcSrc.includes('export async function ownerAssignManager'));
+        assert.ok(!dataSvcSrc.includes('export async function fetchRestaurantManagers'));
+        assert.ok(!dataSvcSrc.includes('export async function updateManagerMember'));
+        assert.ok(!dataSvcSrc.includes('export async function revokeManagerMember'));
+        assert.ok(dataSvcSrc.includes("client.rpc('admin_get_verified_profiles')"));
+
+        // Verify AdminPortal is the ONLY page calling staff assignment wrappers
+        const staffFnNames = [
+          'adminAssignOwner',
+          'adminRemoveOwner',
+          'adminAssignManager',
+          'adminUpdateManagerAssignment',
+          'adminRevokeManagerAssignment',
+        ];
+        const allSrcFiles = walkSourceFiles(path.join(REPO_ROOT, 'src'));
+        for (const file of allSrcFiles) {
+          const rel = path.relative(REPO_ROOT, file);
+          if (rel === 'src/lib/dataService.ts' || rel === 'src/pages/AdminPortal.tsx') continue;
+          const content = fs.readFileSync(file, 'utf8');
+          for (const fnName of staffFnNames) {
+            assert.ok(
+              !content.includes(fnName),
+              `Only AdminPortal.tsx may invoke ${fnName}; found in ${rel}`
+            );
+          }
+        }
+
+        // Verify Hotel Staff table columns and separate Assigned vs Eligible Registered Users sections
+        const adminPortalSrc = fs.readFileSync(
+          path.join(REPO_ROOT, 'src/pages/AdminPortal.tsx'),
+          'utf8'
+        );
+        for (const requiredColumn of [
+          'Name',
+          'Email',
+          'Role',
+          'Assigned Restaurant',
+          'Assignment Status',
+          'Account Status',
+        ]) {
+          assert.ok(
+            adminPortalSrc.includes(`>${requiredColumn}</th>`),
+            `AdminPortal Hotel Staff table missing required column: ${requiredColumn}`
+          );
+        }
+        assert.ok(adminPortalSrc.includes('Assigned Hotel Staff (Owner &amp; Managers)'));
+        assert.ok(adminPortalSrc.includes('Eligible Registered Users (Unassigned)'));
+        assert.ok(
+          adminPortalSrc.includes('isAuthorizedSuperAdmin(profile)'),
+          'AdminPortal must require active super_admin role'
+        );
+      },
+    },
+    {
+      name: '22. Unassigned accounts cannot access /admin, /owner, or /manager dashboards',
+      fn: () => {
+        const unassignedOwner = makeProfile({
+          id: 'dddd4444-4444-4444-4444-444444444444',
+          email: 'unassigned.owner@cafedurga.in',
+          role: 'owner',
+          account_status: 'active',
+        });
+        const unassignedManager = makeProfile({
+          id: 'eeee5555-5555-5555-5555-555555555555',
+          email: 'unassigned.mgr@cafedurga.in',
+          role: 'manager',
+          account_status: 'active',
+        });
+        const inactiveManager = makeMembership({
+          user_id: unassignedManager.id,
+          member_role: 'manager',
+          is_active: false,
+        });
+
+        // Unassigned owner blocked from /owner, /manager, /admin
+        for (const target of ['/owner', '/manager', '/admin'] as const) {
+          const decision = evaluateDashboardAccess(target, unassignedOwner, [], 'different-owner-id');
+          assert.equal(decision.status, 'redirect_login', `Unassigned owner must be blocked from ${target}`);
+          if (decision.status === 'redirect_login') {
+            assert.equal(decision.shouldSignOut, true);
+          }
+        }
+        assert.equal(resolveDashboardRoute(unassignedOwner, [], 'different-owner-id').ok, false);
+        assert.equal(
+          validatePortalRoleAccess('owner', unassignedOwner, [], 'different-owner-id').ok,
+          false
+        );
+
+        // Unassigned manager (no membership rows) blocked from /manager, /owner, /admin
+        for (const target of ['/manager', '/owner', '/admin'] as const) {
+          const decision = evaluateDashboardAccess(target, unassignedManager, [], null);
+          assert.equal(decision.status, 'redirect_login', `Unassigned manager must be blocked from ${target}`);
+          if (decision.status === 'redirect_login') {
+            assert.equal(decision.shouldSignOut, true);
+          }
+        }
+        assert.equal(resolveDashboardRoute(unassignedManager, [], null).ok, false);
+        assert.equal(validatePortalRoleAccess('manager', unassignedManager, []).ok, false);
+
+        // Deactivated manager membership also blocked from all dashboards
+        for (const target of ['/manager', '/owner', '/admin'] as const) {
+          const decision = evaluateDashboardAccess(target, unassignedManager, [inactiveManager], null);
+          assert.equal(decision.status, 'redirect_login', `Inactive manager must be blocked from ${target}`);
+        }
+        assert.equal(resolveDashboardRoute(unassignedManager, [inactiveManager], null).ok, false);
+      },
+    },
   ];
 
   const results: string[] = [];

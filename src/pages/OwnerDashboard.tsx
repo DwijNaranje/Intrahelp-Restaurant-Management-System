@@ -16,7 +16,6 @@ import {
   Store,
   Trash2,
   Upload,
-  Users,
   UtensilsCrossed,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -30,17 +29,13 @@ import {
   fetchCafeDurgaRestaurant,
   fetchMenuCategories,
   fetchMenuItems,
-  fetchRestaurantManagers,
   fetchRestaurantOrders,
   fetchRestaurantReviews,
   fetchRestaurantSettings,
   fetchTables,
   moderateRestaurantReview,
-  ownerAssignManager,
   ownerUpdateMenuItem,
-  revokeManagerMember,
   subscribeToRestaurantOrders,
-  updateManagerMember,
   updateMenuCategory,
   updateOrderWorkflow,
   updateRestaurantDetails,
@@ -49,7 +44,6 @@ import {
 } from '../lib/dataService.ts';
 import {
   dashboardRouteForRole,
-  EMAIL_REGEX,
   isAssignedCafeDurgaOwner,
 } from '../lib/authRouting.ts';
 import { uploadRestaurantImage } from '../lib/supabase.ts';
@@ -65,18 +59,15 @@ import {
 import { buildTableMenuPath } from '../lib/whatsapp.ts';
 import {
   CAFE_DURGA_DISPLAY_NAME,
-  DEFAULT_MANAGER_PERMISSIONS,
   formatDateTimeIN,
   formatINR,
   ORDER_STATUS_META,
   type FoodType,
-  type ManagerPermissions,
   type MenuCategory,
   type MenuItem,
   type Order,
   type OrderStatus,
   type Restaurant,
-  type RestaurantMember,
   type RestaurantSettings,
   type RestaurantTable,
   type Review,
@@ -97,7 +88,6 @@ type OwnerTab =
   | 'restaurant'
   | 'menu'
   | 'tables'
-  | 'managers'
   | 'reviews';
 
 const NAV_ITEMS: Array<{ id: OwnerTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -106,19 +96,8 @@ const NAV_ITEMS: Array<{ id: OwnerTab; label: string; icon: React.ComponentType<
   { id: 'analytics', label: 'Analytics', icon: BarChart3 },
   { id: 'menu', label: 'Menu & Pricing', icon: UtensilsCrossed },
   { id: 'tables', label: 'Tables & QR Codes', icon: QrCode },
-  { id: 'managers', label: 'Managers', icon: Users },
   { id: 'reviews', label: 'Reviews', icon: Star },
   { id: 'restaurant', label: 'Restaurant Profile', icon: Store },
-];
-
-const PERMISSION_LABELS: Array<{ key: keyof ManagerPermissions; label: string; desc: string }> = [
-  { key: 'can_manage_orders', label: 'View & Manage Orders', desc: 'View live incoming orders and kitchen notes' },
-  { key: 'can_update_order_status', label: 'Update Order Status', desc: 'Accept, prepare, mark ready, or reject orders' },
-  { key: 'can_complete_orders', label: 'Complete Orders', desc: 'Mark orders as Completed' },
-  { key: 'can_edit_items', label: 'Edit Menu Items', desc: 'Update dish names and descriptions' },
-  { key: 'can_edit_prices', label: 'Edit Menu Prices', desc: 'Modify menu item prices (₹)' },
-  { key: 'can_view_analytics', label: 'View Analytics', desc: 'Access order trends & top dishes' },
-  { key: 'can_manage_managers', label: 'Manage Other Managers', desc: 'Add or toggle other floor managers' },
 ];
 
 export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) => {
@@ -140,7 +119,6 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
   const [items, setItems] = useState<MenuItem[]>([]);
   const [tables, setTables] = useState<RestaurantTable[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
-  const [managers, setManagers] = useState<RestaurantMember[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
 
   const [loadingData, setLoadingData] = useState<boolean>(true);
@@ -177,16 +155,6 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
   const [qrPreviews, setQrPreviews] = useState<Record<string, string>>({});
   const [downloadingAllQrs, setDownloadingAllQrs] = useState<boolean>(false);
 
-  // Manager assignment & inline edit state (links existing Supabase Auth user by email)
-  const [mgrEmail, setMgrEmail] = useState<string>('');
-  const [mgrName, setMgrName] = useState<string>('');
-  const [mgrPhone, setMgrPhone] = useState<string>('');
-  const [mgrPerms, setMgrPerms] = useState<ManagerPermissions>({ ...DEFAULT_MANAGER_PERMISSIONS });
-  const [savingMgr, setSavingMgr] = useState<boolean>(false);
-  const [editingMgrId, setEditingMgrId] = useState<string | null>(null);
-  const [editMgrName, setEditMgrName] = useState<string>('');
-  const [editMgrPhone, setEditMgrPhone] = useState<string>('');
-
   // Review filter
   const [reviewFilter, setReviewFilter] = useState<'all' | 'pending' | 'published'>('all');
 
@@ -214,13 +182,12 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
       }
       setRestForm(target);
 
-      const [setRes, catRes, itemRes, tabRes, ordRes, mgrRes, revRes] = await Promise.all([
+      const [setRes, catRes, itemRes, tabRes, ordRes, revRes] = await Promise.all([
         fetchRestaurantSettings(target.id),
         fetchMenuCategories(target.id),
         fetchMenuItems(target.id),
         fetchTables(target.id),
         fetchRestaurantOrders(target.id),
-        fetchRestaurantManagers(target.id),
         fetchRestaurantReviews(target.id),
       ]);
 
@@ -230,7 +197,6 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
       setItems(itemRes);
       setTables(tabRes);
       setOrders(ordRes);
-      setManagers(mgrRes);
       setReviews(revRes);
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Failed to load dashboard data.');
@@ -697,115 +663,6 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
       showToast('ok', `Downloaded ${activeTables.length} branded table QR cards.`);
     } finally {
       setDownloadingAllQrs(false);
-    }
-  };
-
-  const handleAssignManager = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeRestaurant) return;
-
-    const cleanEmail = mgrEmail.trim().toLowerCase();
-    if (!EMAIL_REGEX.test(cleanEmail)) {
-      showToast('err', 'Please enter a valid Supabase Auth email address for the manager.');
-      return;
-    }
-    if (mgrName.trim().length < 2) {
-      showToast('err', 'Please enter the manager full name (at least 2 characters).');
-      return;
-    }
-
-    setSavingMgr(true);
-    try {
-      await ownerAssignManager({
-        restaurantId: activeRestaurant.id,
-        email: cleanEmail,
-        displayName: mgrName,
-        contactPhone: mgrPhone,
-        permissions: mgrPerms,
-        isActive: true,
-      });
-      const fresh = await fetchRestaurantManagers(activeRestaurant.id);
-      setManagers(fresh);
-      setMgrEmail('');
-      setMgrName('');
-      setMgrPhone('');
-      setMgrPerms({ ...DEFAULT_MANAGER_PERMISSIONS });
-      showToast(
-        'ok',
-        `Assigned ${cleanEmail} as a Café Durga manager. They can sign in now at /manager_login.`
-      );
-    } catch (err) {
-      showToast('err', err instanceof Error ? err.message : 'Unable to assign manager.');
-    } finally {
-      setSavingMgr(false);
-    }
-  };
-
-  const handleToggleManagerPermission = async (
-    member: RestaurantMember,
-    permKey: keyof ManagerPermissions
-  ) => {
-    const currentPerms: ManagerPermissions = {
-      ...DEFAULT_MANAGER_PERMISSIONS,
-      ...(member.permissions ?? {}),
-    };
-    const nextPerms: ManagerPermissions = {
-      ...currentPerms,
-      [permKey]: !currentPerms[permKey],
-    };
-    try {
-      const updated = await updateManagerMember(member.id, { permissions: nextPerms });
-      setManagers((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
-    } catch (err) {
-      showToast('err', err instanceof Error ? err.message : 'Unable to update permission.');
-    }
-  };
-
-  const handleToggleManagerActive = async (member: RestaurantMember) => {
-    try {
-      const updated = await updateManagerMember(member.id, { is_active: !member.is_active });
-      setManagers((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
-      showToast(
-        'ok',
-        `${member.display_name || 'Manager'} is now ${updated.is_active ? 'active' : 'inactive'}.`
-      );
-    } catch (err) {
-      showToast('err', err instanceof Error ? err.message : 'Unable to update manager status.');
-    }
-  };
-
-  const startEditManager = (member: RestaurantMember) => {
-    setEditingMgrId(member.id);
-    setEditMgrName(member.display_name || member.profile?.full_name || '');
-    setEditMgrPhone(member.contact_phone || member.profile?.phone || '');
-  };
-
-  const handleSaveManagerDetails = async (member: RestaurantMember) => {
-    if (editMgrName.trim().length < 2) {
-      showToast('err', 'Manager name must be at least 2 characters.');
-      return;
-    }
-    try {
-      const updated = await updateManagerMember(member.id, {
-        display_name: editMgrName.trim(),
-        contact_phone: editMgrPhone.trim(),
-      });
-      setManagers((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
-      setEditingMgrId(null);
-      showToast('ok', `Updated details for ${updated.display_name || 'manager'}.`);
-    } catch (err) {
-      showToast('err', err instanceof Error ? err.message : 'Unable to update manager details.');
-    }
-  };
-
-  const handleRevokeManager = async (memberId: string) => {
-    try {
-      await revokeManagerMember(memberId);
-      setManagers((prev) => prev.filter((m) => m.id !== memberId));
-      setConfirmDeleteId(null);
-      showToast('ok', 'Manager access revoked.');
-    } catch (err) {
-      showToast('err', err instanceof Error ? err.message : 'Unable to revoke manager.');
     }
   };
 
@@ -2081,247 +1938,6 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                       </div>
                     );
                   })}
-                </div>
-              </div>
-            )}
-
-            {/* MANAGERS & PERMISSIONS TAB */}
-            {tab === 'managers' && (
-              <div className="space-y-6">
-                <div>
-                  <h1 className="font-display text-3xl font-bold text-[#2E1638]">
-                    Managers &amp; Role Permissions
-                  </h1>
-                  <p className="text-sm text-stone-600">
-                    Assign existing Supabase Auth users as floor managers for{' '}
-                    {CAFE_DURGA_DISPLAY_NAME}. Managers sign in at{' '}
-                    <span className="font-mono">/manager_login</span> with their email and password.
-                  </p>
-                </div>
-
-                <div className="bg-stone-50 border border-stone-200 rounded-2xl p-4 text-xs text-stone-700 leading-relaxed">
-                  <strong>2-Step Manager Setup:</strong> (1) Create the manager&apos;s user account
-                  with email &amp; password in{' '}
-                  <strong>Supabase Dashboard → Authentication → Users</strong> (confirm email). (2)
-                  Enter that same email below to grant Café Durga manager access and permissions.
-                  Managers can reset passwords via &ldquo;Forgot password?&rdquo; on{' '}
-                  <span className="font-mono">/manager_login</span> or from Supabase Auth.
-                </div>
-
-                {/* Assign Manager Form */}
-                <form
-                  onSubmit={handleAssignManager}
-                  className="bg-white border border-stone-200 rounded-2xl p-6 space-y-5"
-                >
-                  <h2 className="font-semibold text-stone-900">Assign Manager by Email</h2>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div>
-                      <label className="block text-xs font-medium text-stone-700 mb-1">
-                        Supabase Auth Email *
-                      </label>
-                      <input
-                        type="email"
-                        required
-                        autoComplete="email"
-                        value={mgrEmail}
-                        onChange={(e) => setMgrEmail(e.target.value)}
-                        placeholder="e.g., manager@cafedurga.in"
-                        className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-stone-700 mb-1">
-                        Manager Full Name *
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        minLength={2}
-                        value={mgrName}
-                        onChange={(e) => setMgrName(e.target.value)}
-                        placeholder="e.g., Suresh Patil"
-                        className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-stone-700 mb-1">
-                        Phone (Optional)
-                      </label>
-                      <input
-                        type="tel"
-                        value={mgrPhone}
-                        onChange={(e) => setMgrPhone(e.target.value)}
-                        placeholder="10-digit mobile"
-                        className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm tabular-nums"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <p className="text-xs font-semibold text-stone-700">Granted Permissions</p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                      {PERMISSION_LABELS.map((p) => (
-                        <label
-                          key={p.key}
-                          className="flex items-start gap-2 p-2.5 rounded-lg border border-stone-200 bg-stone-50/70 cursor-pointer"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={mgrPerms[p.key]}
-                            onChange={(e) =>
-                              setMgrPerms((prev) => ({ ...prev, [p.key]: e.target.checked }))
-                            }
-                            className="mt-0.5"
-                          />
-                          <span className="text-xs">
-                            <strong className="block text-stone-800">{p.label}</strong>
-                            <span className="text-stone-500">{p.desc}</span>
-                          </span>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={savingMgr}
-                    className="px-5 py-2.5 rounded-xl bg-[#15803D] hover:bg-[#166534] disabled:bg-stone-300 text-white text-sm font-semibold"
-                  >
-                    {savingMgr ? 'Assigning Manager…' : 'Assign Manager Access'}
-                  </button>
-                </form>
-
-                {/* Managers List */}
-                <div className="space-y-3">
-                  {managers.filter((m) => m.member_role === 'manager').length === 0 ? (
-                    <div className="bg-white border border-stone-200 rounded-2xl p-8 text-center text-sm text-stone-500">
-                      No managers assigned yet. Create a user in Supabase Auth and assign them
-                      above.
-                    </div>
-                  ) : (
-                    managers
-                      .filter((m) => m.member_role === 'manager')
-                      .map((m) => {
-                        const effectivePerms: ManagerPermissions = {
-                          ...DEFAULT_MANAGER_PERMISSIONS,
-                          ...(m.permissions ?? {}),
-                        };
-                        return (
-                          <div
-                            key={m.id}
-                            className="bg-white border border-stone-200 rounded-2xl p-5 space-y-4"
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-3">
-                              {editingMgrId === m.id ? (
-                                <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
-                                  <input
-                                    type="text"
-                                    value={editMgrName}
-                                    onChange={(e) => setEditMgrName(e.target.value)}
-                                    placeholder="Manager full name"
-                                    className="px-2.5 py-1.5 rounded-lg border border-stone-300 text-sm"
-                                  />
-                                  <input
-                                    type="tel"
-                                    value={editMgrPhone}
-                                    onChange={(e) => setEditMgrPhone(e.target.value)}
-                                    placeholder="Phone"
-                                    className="px-2.5 py-1.5 rounded-lg border border-stone-300 text-sm tabular-nums"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleSaveManagerDetails(m)}
-                                    className="px-3 py-1.5 rounded-lg bg-[#15803D] text-white text-xs font-semibold"
-                                  >
-                                    Save
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setEditingMgrId(null)}
-                                    className="px-2.5 py-1.5 rounded-lg border border-stone-300 text-xs font-medium"
-                                  >
-                                    Cancel
-                                  </button>
-                                </div>
-                              ) : (
-                                <div>
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <h3 className="font-semibold text-stone-900">
-                                      {m.display_name || m.profile?.full_name || 'Manager'}
-                                    </h3>
-                                    {m.profile?.account_status &&
-                                      m.profile.account_status !== 'active' && (
-                                        <span className="px-2 py-0.5 rounded bg-red-50 border border-red-200 text-[11px] font-semibold text-red-700 capitalize">
-                                          Account {m.profile.account_status}
-                                        </span>
-                                      )}
-                                  </div>
-                                  <p className="text-xs text-stone-500">
-                                    <span>{m.profile?.email}</span>
-                                    {m.contact_phone ? ` · ${m.contact_phone}` : ''}
-                                  </p>
-                                </div>
-                              )}
-                              <div className="flex flex-wrap items-center gap-2">
-                                {editingMgrId !== m.id && (
-                                  <button
-                                    type="button"
-                                    onClick={() => startEditManager(m)}
-                                    className="px-3 py-1 rounded-lg border border-stone-300 text-stone-700 text-xs font-semibold hover:bg-stone-50"
-                                  >
-                                    Edit Details
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => void handleToggleManagerActive(m)}
-                                  className={`px-3 py-1 rounded-lg text-xs font-semibold border ${
-                                    m.is_active
-                                      ? 'bg-emerald-50 border-emerald-200 text-[#15803D]'
-                                      : 'bg-stone-100 border-stone-200 text-stone-500'
-                                  }`}
-                                >
-                                  {m.is_active ? 'Active' : 'Inactive'}
-                                </button>
-                                {confirmDeleteId === `mgr:${m.id}` ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleRevokeManager(m.id)}
-                                    className="px-3 py-1 rounded-lg bg-red-600 text-white text-xs font-semibold"
-                                  >
-                                    Confirm Revoke
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteId(`mgr:${m.id}`)}
-                                    className="px-3 py-1 rounded-lg border border-red-200 text-red-700 text-xs font-semibold hover:bg-red-50"
-                                  >
-                                    Revoke Access
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-                              {PERMISSION_LABELS.map((p) => (
-                                <label
-                                  key={p.key}
-                                  className="flex items-center gap-2 px-3 py-2 rounded-lg border border-stone-200 text-xs cursor-pointer hover:bg-stone-50"
-                                >
-                                  <input
-                                    type="checkbox"
-                                    checked={Boolean(effectivePerms[p.key])}
-                                    onChange={() => void handleToggleManagerPermission(m, p.key)}
-                                  />
-                                  <span className="font-medium text-stone-800">{p.label}</span>
-                                </label>
-                              ))}
-                            </div>
-                          </div>
-                        );
-                      })
-                  )}
                 </div>
               </div>
             )}

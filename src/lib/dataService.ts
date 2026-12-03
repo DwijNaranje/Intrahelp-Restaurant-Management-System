@@ -596,68 +596,6 @@ export function subscribeToRestaurantOrders(
   };
 }
 
-// --- Managers & Granular Permissions ---
-
-export async function fetchRestaurantManagers(restaurantId: string): Promise<RestaurantMember[]> {
-  const client = requireSupabase();
-  const { data, error } = await client
-    .from('restaurant_members')
-    .select('*, profile:profiles(id, full_name, email, username, phone, role, account_status)')
-    .eq('restaurant_id', restaurantId)
-    .order('created_at', { ascending: true });
-  if (error) throw normalizeError(error, 'Failed to load restaurant managers.');
-  return (data ?? []) as RestaurantMember[];
-}
-
-export async function ownerAssignManager(params: {
-  restaurantId: string;
-  email: string;
-  displayName?: string;
-  contactPhone?: string;
-  permissions: ManagerPermissions;
-  isActive?: boolean;
-}): Promise<RestaurantMember> {
-  const client = requireSupabase();
-  const { data, error } = await client.rpc('owner_assign_manager', {
-    p_restaurant_id: params.restaurantId,
-    p_email: params.email.trim().toLowerCase(),
-    p_display_name: (params.displayName ?? '').trim(),
-    p_contact_phone: (params.contactPhone ?? '').trim(),
-    p_permissions: params.permissions,
-    p_is_active: params.isActive ?? true,
-  });
-  if (error || !data) {
-    throw normalizeError(error, 'Unable to assign manager account.');
-  }
-  return data as RestaurantMember;
-}
-
-export async function updateManagerMember(
-  memberId: string,
-  updates: Partial<{
-    display_name: string;
-    contact_phone: string;
-    permissions: ManagerPermissions;
-    is_active: boolean;
-  }>
-): Promise<RestaurantMember> {
-  const client = requireSupabase();
-  const { data, error } = await client
-    .from('restaurant_members')
-    .update(updates)
-    .eq('id', memberId)
-    .select('*, profile:profiles(id, full_name, email, username, phone, role, account_status)')
-    .single();
-  if (error || !data) throw normalizeError(error, 'Failed to update manager settings.');
-  return data as RestaurantMember;
-}
-
-export async function revokeManagerMember(memberId: string): Promise<void> {
-  const client = requireSupabase();
-  const { error } = await client.from('restaurant_members').delete().eq('id', memberId);
-  if (error) throw normalizeError(error, 'Failed to revoke manager access.');
-}
-
 // --- Reviews Moderation ---
 
 export async function fetchRestaurantReviews(restaurantId: string): Promise<Review[]> {
@@ -691,7 +629,7 @@ export async function moderateRestaurantReview(
   return data as Review;
 }
 
-// --- Super Admin ---
+// --- Super Admin (Sole Staff Assignment Authority) ---
 
 export async function fetchSuperAdminOverview(): Promise<{
   profiles: Profile[];
@@ -700,8 +638,30 @@ export async function fetchSuperAdminOverview(): Promise<{
   auditLogs: AdminAuditLog[];
 }> {
   const client = requireSupabase();
-  const [profRes, restRes, memRes, logRes] = await Promise.all([
-    client.from('profiles').select('*').order('created_at', { ascending: false }),
+
+  // Prefer verified auth.users INNER JOIN public.profiles RPC from migration 008;
+  // gracefully fall back to public.profiles (FK -> auth.users) only if 008 is pending.
+  const verifiedProfRes = await client.rpc('admin_get_verified_profiles');
+  let profilesData: Profile[];
+  if (verifiedProfRes.error) {
+    const code = verifiedProfRes.error.code ?? '';
+    const msg = (verifiedProfRes.error.message ?? '').toLowerCase();
+    const isMissingRpc =
+      code === '42883' || code === 'PGRST202' || msg.includes('admin_get_verified_profiles');
+    if (!isMissingRpc) {
+      throw normalizeError(verifiedProfRes.error, 'Failed to load verified staff accounts.');
+    }
+    const fallbackProf = await client
+      .from('profiles')
+      .select('*')
+      .order('created_at', { ascending: false });
+    if (fallbackProf.error) throw normalizeError(fallbackProf.error, 'Failed to load accounts.');
+    profilesData = (fallbackProf.data ?? []) as Profile[];
+  } else {
+    profilesData = (verifiedProfRes.data ?? []) as Profile[];
+  }
+
+  const [restRes, memRes, logRes] = await Promise.all([
     client.from('restaurants').select('*').order('created_at', { ascending: false }),
     client
       .from('restaurant_members')
@@ -709,15 +669,19 @@ export async function fetchSuperAdminOverview(): Promise<{
       .order('created_at', { ascending: true }),
     client.from('admin_audit_logs').select('*').order('created_at', { ascending: false }).limit(80),
   ]);
-  if (profRes.error) throw normalizeError(profRes.error, 'Failed to load accounts.');
   if (restRes.error) throw normalizeError(restRes.error, 'Failed to load restaurants.');
   if (memRes.error) throw normalizeError(memRes.error, 'Failed to load staff memberships.');
   if (logRes.error) throw normalizeError(logRes.error, 'Failed to load audit logs.');
 
+  const verifiedIds = new Set(profilesData.map((p) => p.id));
+  const verifiedMemberships = ((memRes.data ?? []) as RestaurantMember[]).filter((m) =>
+    verifiedIds.has(m.user_id)
+  );
+
   return {
-    profiles: (profRes.data ?? []) as Profile[],
+    profiles: profilesData,
     restaurants: (restRes.data ?? []) as Restaurant[],
-    memberships: (memRes.data ?? []) as RestaurantMember[],
+    memberships: verifiedMemberships,
     auditLogs: (logRes.data ?? []) as AdminAuditLog[],
   };
 }
@@ -742,6 +706,68 @@ export async function adminRemoveOwner(restaurantId: string): Promise<Restaurant
   });
   if (error || !data) throw normalizeError(error, 'Failed to unlink restaurant owner.');
   return data as Restaurant;
+}
+
+export async function adminAssignManager(params: {
+  restaurantId: string;
+  email: string;
+  displayName?: string;
+  contactPhone?: string;
+  permissions: ManagerPermissions;
+  isActive?: boolean;
+}): Promise<RestaurantMember> {
+  const client = requireSupabase();
+  const { data, error } = await client.rpc('owner_assign_manager', {
+    p_restaurant_id: params.restaurantId,
+    p_email: params.email.trim().toLowerCase(),
+    p_display_name: (params.displayName ?? '').trim(),
+    p_contact_phone: (params.contactPhone ?? '').trim(),
+    p_permissions: {
+      ...params.permissions,
+      can_manage_managers: false,
+    },
+    p_is_active: params.isActive ?? true,
+  });
+  if (error || !data) {
+    throw normalizeError(error, 'Unable to assign manager account.');
+  }
+  return data as RestaurantMember;
+}
+
+export async function adminUpdateManagerAssignment(
+  memberId: string,
+  updates: Partial<{
+    display_name: string;
+    contact_phone: string;
+    permissions: ManagerPermissions;
+    is_active: boolean;
+  }>
+): Promise<RestaurantMember> {
+  const client = requireSupabase();
+  const safePerms = updates.permissions
+    ? { ...updates.permissions, can_manage_managers: false }
+    : null;
+  const { data, error } = await client.rpc('admin_update_manager_assignment', {
+    p_member_id: memberId,
+    p_display_name: updates.display_name ?? null,
+    p_contact_phone: updates.contact_phone ?? null,
+    p_permissions: safePerms,
+    p_is_active: updates.is_active ?? null,
+  });
+  if (error || !data) {
+    throw normalizeError(error, 'Failed to update manager assignment.');
+  }
+  return data as RestaurantMember;
+}
+
+export async function adminRevokeManagerAssignment(memberId: string): Promise<void> {
+  const client = requireSupabase();
+  const { error } = await client.rpc('admin_revoke_manager_assignment', {
+    p_member_id: memberId,
+  });
+  if (error) {
+    throw normalizeError(error, 'Failed to revoke manager assignment.');
+  }
 }
 
 export async function adminUpdateAccountStatus(
@@ -769,4 +795,5 @@ export async function adminToggleRestaurantActive(
   if (error || !data) throw normalizeError(error, 'Failed to update branch status.');
   return data as Restaurant;
 }
+
 

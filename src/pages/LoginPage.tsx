@@ -42,7 +42,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
     {
       title: 'Owner Login',
       route: '/owner-login',
-      description: 'Manage live orders, menu & prices, table QR codes, floor managers, and reviews.',
+      description: 'Manage live orders, menu & prices, table QR codes, analytics, reviews, and restaurant profile.',
       icon: Store,
       accent: 'text-[#2E1638]',
     },
@@ -56,7 +56,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
     {
       title: 'Super Admin Login',
       route: '/admin_login',
-      description: 'Protected Café Durga account administration, owner assignment, and system audit logs.',
+      description: 'Protected Café Durga staff assignment (Owner & Managers), account controls, and system audit logs.',
       icon: ShieldCheck,
       accent: 'text-[#2E1638]',
     },
