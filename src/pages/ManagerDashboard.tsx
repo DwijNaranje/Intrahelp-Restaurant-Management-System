@@ -17,7 +17,9 @@ import {
   fetchMenuItems,
   fetchRestaurantOrders,
   fetchRestaurantReviews,
-  managerUpdateMenuItem,\n  managerMarkOrderPaid,\n  subscribeToRestaurantOrders,
+  managerUpdateMenuItem,
+  managerMarkOrderPaid,
+  subscribeToRestaurantOrders,
   updateOrderWorkflow,
 } from '../lib/dataService.ts';
 import {
@@ -111,7 +113,11 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
       ...(activeMembership?.permissions ?? {}),
       // Café Durga managers are granted full menu-item editing access by
       // migration 009; keep this UI aligned with the database permissions.
-      can_edit_items: true,\n      can_edit_prices: true,\n      can_manage_orders: true,\n      can_update_order_status: true,\n      can_complete_orders: true,
+      can_edit_items: true,
+      can_edit_prices: true,
+      can_manage_orders: true,
+      can_update_order_status: true,
+      can_complete_orders: true,
     };
   }, [activeMembership]);
 
