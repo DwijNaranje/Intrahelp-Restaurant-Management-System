@@ -127,16 +127,24 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
         return;
       }
 
-      const [ordRes, catRes, itemRes, revRes] = await Promise.all([
+      // Keep menu and order workspaces available independently. A reviews or
+      // orders query failure must not hide menu data from the Manager.
+      const results = await Promise.allSettled([
         fetchRestaurantOrders(target.id),
         fetchMenuCategories(target.id),
         fetchMenuItems(target.id),
         fetchRestaurantReviews(target.id),
-      ]);
-      setOrders(ordRes);
-      setCategories(catRes);
-      setItems(itemRes);
-      setReviews(revRes);
+      ] as const);
+
+      const [ordRes, catRes, itemRes, revRes] = results;
+      if (ordRes.status === 'fulfilled') setOrders(ordRes.value);
+      else showToast('err', ordRes.reason instanceof Error ? `Orders unavailable: ${ordRes.reason.message}` : 'Orders unavailable.');
+      if (catRes.status === 'fulfilled') setCategories(catRes.value);
+      else showToast('err', catRes.reason instanceof Error ? `Menu categories unavailable: ${catRes.reason.message}` : 'Menu categories unavailable.');
+      if (itemRes.status === 'fulfilled') setItems(itemRes.value);
+      else showToast('err', itemRes.reason instanceof Error ? `Menu items unavailable: ${itemRes.reason.message}` : 'Menu items unavailable.');
+      if (revRes.status === 'fulfilled') setReviews(revRes.value);
+      else showToast('err', revRes.reason instanceof Error ? `Reviews unavailable: ${revRes.reason.message}` : 'Reviews unavailable.');
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Unable to load manager workspace.');
     } finally {
