@@ -188,7 +188,10 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
         fetchMenuItems(target.id),
         fetchTables(target.id),
         fetchRestaurantOrders(target.id),
-        fetchRestaurantReviews(target.id),
+        fetchRestaurantReviews(target.id).catch((err) => {
+          showToast('err', err instanceof Error ? `Reviews unavailable: ${err.message}` : 'Reviews unavailable.');
+          return [] as Review[];
+        }),
       ]);
 
       setSettings(setRes);
