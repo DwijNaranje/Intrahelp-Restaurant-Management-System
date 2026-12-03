@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { Session, SupabaseClient, User } from '@supabase/supabase-js';
 import {
   classifyAuthSignInError,
@@ -16,6 +16,7 @@ import { CAFE_DURGA_SLUG, type Profile, type RestaurantMember, type UserRole } f
 export interface SignInResult {
   profile: Profile;
   memberships: RestaurantMember[];
+  cafeDurgaOwnerId: string | null;
   route: DashboardRoute;
 }
 
@@ -24,11 +25,14 @@ interface AuthContextValue {
   user: User | null;
   profile: Profile | null;
   memberships: RestaurantMember[];
+  cafeDurgaOwnerId: string | null;
+  authorizedDashboard: DashboardRoute | null;
   loading: boolean;
   isConfigured: boolean;
   schemaNeedsMigration: boolean;
   authError: IdentityError | null;
   clearAuthError: () => void;
+  setAccessError: (error: IdentityError | null) => void;
   signIn: (email: string, password: string) => Promise<SignInResult>;
   signInForRole: (
     email: string,
@@ -61,6 +65,17 @@ function createSupabaseIdentityClient(client: SupabaseClient): IdentityQueryClie
         .eq('is_active', true);
       return { data: (data as RestaurantMember[] | null) ?? null, error };
     },
+    async fetchCafeDurgaOwnerId() {
+      const { data, error } = await client
+        .from('restaurants')
+        .select('owner_id')
+        .eq('slug', CAFE_DURGA_SLUG)
+        .maybeSingle();
+      return {
+        data: (data as { owner_id?: string | null } | null)?.owner_id ?? null,
+        error,
+      };
+    },
   };
 }
 
@@ -69,6 +84,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [memberships, setMemberships] = useState<RestaurantMember[]>([]);
+  const [cafeDurgaOwnerId, setCafeDurgaOwnerId] = useState<string | null>(null);
   const [schemaNeedsMigration, setSchemaNeedsMigration] = useState<boolean>(false);
   const [authError, setAuthError] = useState<IdentityError | null>(null);
   const [loading, setLoading] = useState<boolean>(isSupabaseConfigured);
@@ -90,6 +106,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(null);
     setProfile(null);
     setMemberships([]);
+    setCafeDurgaOwnerId(null);
     if (!preserveError) {
       setAuthError(null);
       setSchemaNeedsMigration(false);
@@ -127,8 +144,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return;
         }
 
-        const routeRes = resolveDashboardRoute(result.profile, result.memberships);
+        const routeRes = resolveDashboardRoute(
+          result.profile,
+          result.memberships,
+          result.cafeDurgaOwnerId
+        );
         if (!routeRes.ok) {
+          await supabase.auth.signOut().catch(() => {});
+          if (seq !== syncSeqRef.current) return;
           clearIdentityState(true);
           setAuthError(routeRes.error);
           return;
@@ -138,6 +161,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setUser(nextSession.user);
         setProfile(result.profile);
         setMemberships(result.memberships);
+        setCafeDurgaOwnerId(result.cafeDurgaOwnerId);
         setAuthError(null);
       } catch (err) {
         if (seq !== syncSeqRef.current) return;
@@ -249,24 +273,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         throw new Error(errObj.message);
       }
 
-      let cafeDurgaOwnerId: string | null | undefined = undefined;
-      if (expectedRole === 'owner') {
-        const { data: restRow } = await client
-          .from('restaurants')
-          .select('owner_id')
-          .eq('slug', CAFE_DURGA_SLUG)
-          .maybeSingle();
-        cafeDurgaOwnerId = (restRow as { owner_id?: string | null } | null)?.owner_id ?? null;
-      }
-
       const routeRes = expectedRole
         ? validatePortalRoleAccess(
             expectedRole,
             result.profile,
             result.memberships,
-            cafeDurgaOwnerId
+            result.cafeDurgaOwnerId
           )
-        : resolveDashboardRoute(result.profile, result.memberships);
+        : resolveDashboardRoute(result.profile, result.memberships, result.cafeDurgaOwnerId);
 
       if (!routeRes.ok) {
         await client.auth.signOut().catch(() => {});
@@ -280,6 +294,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setUser(activeUser);
         setProfile(result.profile);
         setMemberships(result.memberships);
+        setCafeDurgaOwnerId(result.cafeDurgaOwnerId);
         setAuthError(null);
         setLoading(false);
       }
@@ -287,6 +302,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return {
         profile: result.profile,
         memberships: result.memberships,
+        cafeDurgaOwnerId: result.cafeDurgaOwnerId,
         route: routeRes.route,
       };
     },
@@ -389,8 +405,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       return;
     }
+
+    const routeRes = resolveDashboardRoute(
+      result.profile,
+      result.memberships,
+      result.cafeDurgaOwnerId
+    );
+    if (!routeRes.ok) {
+      setAuthError(routeRes.error);
+      await supabase.auth.signOut().catch(() => {});
+      clearIdentityState(true);
+      return;
+    }
+
     setProfile(result.profile);
     setMemberships(result.memberships);
+    setCafeDurgaOwnerId(result.cafeDurgaOwnerId);
     setAuthError(null);
   }, [user, clearIdentityState]);
 
@@ -406,6 +436,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setAuthError(null);
   }, []);
 
+  const setAccessError = useCallback((error: IdentityError | null) => {
+    setAuthError(error);
+  }, []);
+
+  const authorizedDashboard = useMemo<DashboardRoute | null>(() => {
+    if (!profile) return null;
+    const resolved = resolveDashboardRoute(profile, memberships, cafeDurgaOwnerId);
+    return resolved.ok ? resolved.route : null;
+  }, [profile, memberships, cafeDurgaOwnerId]);
+
   return (
     <AuthContext.Provider
       value={{
@@ -413,11 +453,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         user,
         profile,
         memberships,
+        cafeDurgaOwnerId,
+        authorizedDashboard,
         loading,
         isConfigured: isSupabaseConfigured,
         schemaNeedsMigration,
         authError,
         clearAuthError,
+        setAccessError,
         signIn,
         signInForRole,
         sendPasswordReset,

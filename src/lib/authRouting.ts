@@ -51,6 +51,7 @@ export interface LoadedIdentityResult {
   ok: boolean;
   profile: Profile | null;
   memberships: RestaurantMember[];
+  cafeDurgaOwnerId: string | null;
   schemaMissing: boolean;
   error: IdentityError | null;
 }
@@ -58,6 +59,16 @@ export interface LoadedIdentityResult {
 export type RouteResolutionResult =
   | { ok: true; route: DashboardRoute }
   | { ok: false; error: IdentityError };
+
+export type DashboardAccessDecision =
+  | { status: 'allow' }
+  | { status: 'redirect_own_dashboard'; to: DashboardRoute }
+  | {
+      status: 'redirect_login';
+      to: RoleLoginRoute;
+      shouldSignOut: boolean;
+      error?: IdentityError;
+    };
 
 /**
  * Removes accidental JWTs, bearer tokens, or secret key strings from diagnostic messages
@@ -82,6 +93,12 @@ export function loginRouteForRole(role: UserRole | null | undefined): RoleLoginR
   return '/manager_login';
 }
 
+export function loginRouteForDashboard(route: DashboardRoute): RoleLoginRoute {
+  if (route === '/admin') return '/admin_login';
+  if (route === '/owner') return '/owner-login';
+  return '/manager_login';
+}
+
 export function dashboardRouteForRole(role: UserRole): DashboardRoute {
   if (role === 'super_admin') return '/admin';
   if (role === 'owner') return '/owner';
@@ -92,7 +109,9 @@ export function normalizeUsername(raw: string): string {
   return raw.trim().toLowerCase();
 }
 
-export function validateUsername(raw: string): { ok: true; username: string } | { ok: false; error: string } {
+export function validateUsername(
+  raw: string
+): { ok: true; username: string } | { ok: false; error: string } {
   const username = normalizeUsername(raw);
   if (!username) {
     return { ok: false, error: 'Manager username is required.' };
@@ -167,10 +186,37 @@ export function hasActiveCafeDurgaMembership(
   });
 }
 
+export function isAuthorizedSuperAdmin(profile: Profile | null): boolean {
+  return Boolean(profile && profile.role === 'super_admin' && profile.account_status === 'active');
+}
+
+export function isAssignedCafeDurgaOwner(
+  profile: Profile | null,
+  memberships: RestaurantMember[] = [],
+  cafeDurgaOwnerId?: string | null
+): boolean {
+  if (!profile || profile.role !== 'owner' || profile.account_status !== 'active') {
+    return false;
+  }
+  const linkedByOwnerId = Boolean(cafeDurgaOwnerId && cafeDurgaOwnerId === profile.id);
+  const linkedByMembership = hasActiveCafeDurgaMembership(memberships, 'owner');
+  return linkedByOwnerId || linkedByMembership;
+}
+
+export function isAuthorizedCafeDurgaManager(
+  profile: Profile | null,
+  memberships: RestaurantMember[] = []
+): boolean {
+  if (!profile || profile.role !== 'manager' || profile.account_status !== 'active') {
+    return false;
+  }
+  return hasActiveCafeDurgaMembership(memberships, 'manager');
+}
+
 /**
  * Enforces strict separation between the 3 dedicated Café Durga role login pages:
- * - /admin_login -> super_admin ONLY
- * - /owner-login -> owner ONLY (active + linked to Café Durga)
+ * - /admin_login -> super_admin ONLY (active)
+ * - /owner-login -> owner ONLY (active + linked to Café Durga via restaurants.owner_id or active owner membership)
  * - /manager_login -> manager ONLY (active + active Café Durga manager membership)
  */
 export function validatePortalRoleAccess(
@@ -239,15 +285,13 @@ export function validatePortalRoleAccess(
       };
     }
 
-    const linkedByOwnerId = cafeDurgaOwnerId ? cafeDurgaOwnerId === profile.id : false;
-    const linkedByMembership = hasActiveCafeDurgaMembership(memberships, 'owner');
-    if (cafeDurgaOwnerId !== undefined && !linkedByOwnerId && !linkedByMembership) {
+    if (!isAssignedCafeDurgaOwner(profile, memberships, cafeDurgaOwnerId)) {
       return {
         ok: false,
         error: {
           code: 'inactive_membership',
           message:
-            'This owner account is not linked to Café Durga – Hinjawadi Branch. Please contact the Super Admin.',
+            'This owner account is not assigned to Café Durga – Hinjawadi Branch. Please contact the Super Admin.',
         },
       };
     }
@@ -269,7 +313,7 @@ export function validatePortalRoleAccess(
     };
   }
 
-  if (!hasActiveCafeDurgaMembership(memberships, 'manager')) {
+  if (!isAuthorizedCafeDurgaManager(profile, memberships)) {
     return {
       ok: false,
       error: {
@@ -283,7 +327,125 @@ export function validatePortalRoleAccess(
   return { ok: true, route: '/manager' };
 }
 
-export function classifyAuthSignInError(error: SupabaseErrorLike | null | undefined): IdentityError {
+/**
+ * Explicit role-based dashboard router.
+ * Verifies exact role, active account_status, and Café Durga restaurant assignment/membership.
+ * Never falls back to /manager and never cross-routes between roles.
+ */
+export function resolveDashboardRoute(
+  profile: Profile | null,
+  memberships: RestaurantMember[] = [],
+  cafeDurgaOwnerId?: string | null
+): RouteResolutionResult {
+  if (!profile) {
+    return {
+      ok: false,
+      error: {
+        code: 'missing_profile',
+        message:
+          'No user profile was loaded for this session. Cannot route to a dashboard without a valid public.profiles row.',
+      },
+    };
+  }
+
+  if (profile.account_status !== 'active') {
+    const statusLabel = profile.account_status || 'inactive';
+    return {
+      ok: false,
+      error: {
+        code: 'inactive_account',
+        message: `Your account is currently ${statusLabel}. Please contact the Café Durga owner or Super Admin.`,
+      },
+    };
+  }
+
+  if (profile.role === 'super_admin') {
+    return { ok: true, route: '/admin' };
+  }
+
+  if (profile.role === 'owner') {
+    if (!isAssignedCafeDurgaOwner(profile, memberships, cafeDurgaOwnerId)) {
+      return {
+        ok: false,
+        error: {
+          code: 'inactive_membership',
+          message:
+            'This owner account is not assigned to Café Durga – Hinjawadi Branch. Please contact the Super Admin.',
+        },
+      };
+    }
+    return { ok: true, route: '/owner' };
+  }
+
+  if (profile.role === 'manager') {
+    if (!isAuthorizedCafeDurgaManager(profile, memberships)) {
+      return {
+        ok: false,
+        error: {
+          code: 'inactive_membership',
+          message:
+            'Your manager access for Café Durga – Hinjawadi Branch is inactive or has been revoked. Please contact the Café Durga owner.',
+        },
+      };
+    }
+    return { ok: true, route: '/manager' };
+  }
+
+  const roleLabel = String(profile.role ?? '').trim() || '(missing)';
+  return {
+    ok: false,
+    error: {
+      code: 'invalid_role',
+      message: `Account profile role "${roleLabel}" is not recognized. Expected "super_admin", "owner", or "manager".`,
+    },
+  };
+}
+
+/**
+ * Centralized route-guard decision for /admin, /owner, and /manager.
+ * - Unauthenticated users -> redirect to the target dashboard's dedicated login page.
+ * - Authenticated users visiting another role's dashboard -> redirect to their own authorized dashboard.
+ * - Authenticated users whose role is inactive or unassigned -> sign out and redirect to their login page.
+ */
+export function evaluateDashboardAccess(
+  targetRoute: DashboardRoute,
+  profile: Profile | null,
+  memberships: RestaurantMember[] = [],
+  cafeDurgaOwnerId?: string | null
+): DashboardAccessDecision {
+  if (!profile) {
+    return {
+      status: 'redirect_login',
+      to: loginRouteForDashboard(targetRoute),
+      shouldSignOut: false,
+    };
+  }
+
+  const resolved = resolveDashboardRoute(profile, memberships, cafeDurgaOwnerId);
+  if (!resolved.ok) {
+    return {
+      status: 'redirect_login',
+      to: isValidProfileRole(profile.role)
+        ? loginRouteForRole(profile.role)
+        : loginRouteForDashboard(targetRoute),
+      shouldSignOut: true,
+      error: resolved.error,
+    };
+  }
+
+  if (resolved.route !== targetRoute) {
+    return {
+      status: 'redirect_own_dashboard',
+      to: resolved.route,
+    };
+  }
+
+  return { status: 'allow' };
+}
+
+export function classifyAuthSignInError(
+  error: SupabaseErrorLike | null | undefined
+): IdentityError {
   const rawMessage = sanitizeDiagnosticMessage(error?.message);
   const lower = rawMessage.toLowerCase();
 
@@ -329,7 +491,7 @@ export function classifyProfileQueryError(
       error: {
         code: 'missing_schema',
         message:
-          'Database migrations are missing: the public.profiles table was not found. Run migrations 001 through 006 in your Supabase SQL Editor.',
+          'Database migrations are missing: the public.profiles table was not found. Run migrations 001 through 007 in your Supabase SQL Editor.',
       },
     };
   }
@@ -355,7 +517,7 @@ export function classifyProfileQueryError(
       schemaMissing: false,
       error: {
         code: 'rls_permission',
-        message: `Profile lookup failed due to database RLS or permissions (${detailSuffix}). Confirm migrations 002 and 005 have been applied so authenticated users can read their own public.profiles row.`,
+        message: `Profile lookup failed due to database RLS or permissions (${detailSuffix}). Confirm migrations 002, 005, and 007 have been applied so authenticated users can read their own public.profiles row.`,
       },
     };
   }
@@ -379,7 +541,7 @@ export function validateLoadedProfile(
       ok: false,
       error: {
         code: 'missing_profile',
-        message: `Signed in to Supabase Auth${emailLabel}, but no matching public.profiles row exists for Auth UUID ${authUser.id}. Ensure migrations 001–006 have been run and a public.profiles record exists with this exact id.`,
+        message: `Signed in to Supabase Auth${emailLabel}, but no matching public.profiles row exists for Auth UUID ${authUser.id}. Ensure migrations 001–007 have been run and a public.profiles record exists with this exact id.`,
       },
     };
   }
@@ -431,61 +593,6 @@ export function validateLoadedProfile(
   return { ok: true, profile };
 }
 
-/**
- * Explicit role-based dashboard router.
- * Never falls back to /manager when profile is null, inactive, or has an unknown role.
- */
-export function resolveDashboardRoute(
-  profile: Profile | null,
-  memberships: Array<{ member_role: string; is_active: boolean }> = []
-): RouteResolutionResult {
-  if (!profile) {
-    return {
-      ok: false,
-      error: {
-        code: 'missing_profile',
-        message:
-          'No user profile was loaded for this session. Cannot route to a dashboard without a valid public.profiles row.',
-      },
-    };
-  }
-
-  if (profile.account_status !== 'active') {
-    const statusLabel = profile.account_status || 'inactive';
-    return {
-      ok: false,
-      error: {
-        code: 'inactive_account',
-        message: `Your account is currently ${statusLabel}. Please contact the Café Durga owner or Super Admin.`,
-      },
-    };
-  }
-
-  if (profile.role === 'super_admin') {
-    return { ok: true, route: '/admin' };
-  }
-
-  if (profile.role === 'owner') {
-    return { ok: true, route: '/owner' };
-  }
-
-  if (profile.role === 'manager') {
-    if (memberships.some((m) => m.member_role === 'owner' && m.is_active)) {
-      return { ok: true, route: '/owner' };
-    }
-    return { ok: true, route: '/manager' };
-  }
-
-  const roleLabel = String(profile.role ?? '').trim() || '(missing)';
-  return {
-    ok: false,
-    error: {
-      code: 'invalid_role',
-      message: `Account profile role "${roleLabel}" is not recognized. Expected "super_admin", "owner", or "manager".`,
-    },
-  };
-}
-
 export interface IdentityQueryClient {
   fetchProfileById: (
     userId: string
@@ -493,11 +600,15 @@ export interface IdentityQueryClient {
   fetchActiveMemberships: (
     userId: string
   ) => Promise<{ data: RestaurantMember[] | null; error: SupabaseErrorLike | null }>;
+  fetchCafeDurgaOwnerId?: () => Promise<{
+    data: string | null;
+    error: SupabaseErrorLike | null;
+  }>;
 }
 
 /**
- * Loads and validates the authenticated user's profile and active restaurant memberships.
- * Always surfaces actual database/RLS errors and never silently substitutes a null profile.
+ * Loads and validates the authenticated user's profile, active restaurant memberships,
+ * and Café Durga owner linkage. Always surfaces actual database/RLS errors.
  */
 export async function fetchAndValidateIdentity(
   client: IdentityQueryClient,
@@ -511,6 +622,7 @@ export async function fetchAndValidateIdentity(
       ok: false,
       profile: null,
       memberships: [],
+      cafeDurgaOwnerId: null,
       schemaMissing: classified.schemaMissing,
       error: classified.error,
     };
@@ -522,6 +634,7 @@ export async function fetchAndValidateIdentity(
       ok: false,
       profile: profData,
       memberships: [],
+      cafeDurgaOwnerId: null,
       schemaMissing: false,
       error: validation.error,
     };
@@ -535,11 +648,12 @@ export async function fetchAndValidateIdentity(
         ok: false,
         profile: null,
         memberships: [],
+        cafeDurgaOwnerId: null,
         schemaMissing: true,
         error: {
           code: 'missing_schema',
           message:
-            'Database migrations are incomplete: public.restaurant_members was not found. Run migrations 001 through 006 in your Supabase SQL Editor.',
+            'Database migrations are incomplete: public.restaurant_members was not found. Run migrations 001 through 007 in your Supabase SQL Editor.',
         },
       };
     }
@@ -550,6 +664,7 @@ export async function fetchAndValidateIdentity(
         ok: false,
         profile: null,
         memberships: [],
+        cafeDurgaOwnerId: null,
         schemaMissing: false,
         error: {
           code: 'membership_error',
@@ -562,15 +677,25 @@ export async function fetchAndValidateIdentity(
       ok: true,
       profile: validation.profile,
       memberships: [],
+      cafeDurgaOwnerId: null,
       schemaMissing: false,
       error: null,
     };
+  }
+
+  let cafeDurgaOwnerId: string | null = null;
+  if (validation.profile.role === 'owner' && client.fetchCafeDurgaOwnerId) {
+    const ownerRes = await client.fetchCafeDurgaOwnerId();
+    if (!ownerRes.error) {
+      cafeDurgaOwnerId = ownerRes.data ?? null;
+    }
   }
 
   return {
     ok: true,
     profile: validation.profile,
     memberships: memData ?? [],
+    cafeDurgaOwnerId,
     schemaMissing: false,
     error: null,
   };

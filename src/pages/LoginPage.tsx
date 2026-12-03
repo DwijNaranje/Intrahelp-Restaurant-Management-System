@@ -19,7 +19,8 @@ interface LoginPageProps {
 }
 
 export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
-  const { profile, loading, isConfigured, schemaNeedsMigration, signOut } = useAuth();
+  const { profile, authorizedDashboard, loading, isConfigured, schemaNeedsMigration, signOut } =
+    useAuth();
   const [ownerExists, setOwnerExists] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -98,7 +99,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
             </div>
           </div>
 
-          {!loading && profile && (
+          {!loading && profile && authorizedDashboard && (
             <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-3 text-xs text-emerald-950">
               <span>
                 Signed in as <strong>{profile.full_name || profile.email}</strong> ({profile.role})
@@ -106,7 +107,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => onNavigate(dashboardRouteForRole(profile.role))}
+                  onClick={() => onNavigate(authorizedDashboard ?? dashboardRouteForRole(profile.role))}
                   className="px-3.5 py-2 rounded-lg bg-[#15803D] text-white font-semibold"
                 >
                   Continue to Dashboard

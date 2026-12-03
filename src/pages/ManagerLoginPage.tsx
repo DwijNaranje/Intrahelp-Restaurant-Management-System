@@ -13,6 +13,7 @@ interface ManagerLoginPageProps {
 export const ManagerLoginPage: React.FC<ManagerLoginPageProps> = ({ onNavigate }) => {
   const {
     profile,
+    authorizedDashboard,
     loading,
     isConfigured,
     schemaNeedsMigration,
@@ -31,11 +32,11 @@ export const ManagerLoginPage: React.FC<ManagerLoginPageProps> = ({ onNavigate }
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    if (loading || !profile) return;
-    if (profile.role === 'manager') {
+    if (loading || !authorizedDashboard) return;
+    if (authorizedDashboard === '/manager') {
       onNavigate('/manager');
     }
-  }, [loading, profile, onNavigate]);
+  }, [loading, authorizedDashboard, onNavigate]);
 
   const visibleError = errorMsg ?? authError?.message ?? null;
 
@@ -121,7 +122,7 @@ export const ManagerLoginPage: React.FC<ManagerLoginPageProps> = ({ onNavigate }
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={() => onNavigate(dashboardRouteForRole(profile.role))}
+                  onClick={() => onNavigate(authorizedDashboard ?? dashboardRouteForRole(profile.role))}
                   className="px-3.5 py-2 rounded-lg bg-[#2E1638] text-white font-semibold"
                 >
                   Open My Dashboard

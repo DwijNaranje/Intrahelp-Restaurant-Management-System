@@ -31,7 +31,7 @@ export const SetupBanner: React.FC<SetupBannerProps> = ({
           {isSchema ? (
             <div className="text-xs text-amber-900 leading-relaxed space-y-1.5">
               <p>
-                Run these 6 non-destructive SQL files in exact order inside your Supabase Dashboard
+                Run these 7 non-destructive SQL files in exact order inside your Supabase Dashboard
                 → <strong>SQL Editor</strong>:
               </p>
               <ol className="list-decimal list-inside font-mono text-[11px] space-y-0.5">
@@ -41,6 +41,7 @@ export const SetupBanner: React.FC<SetupBannerProps> = ({
                 <li>supabase/migrations/004_cafe_durga_seed.sql</li>
                 <li>supabase/migrations/005_single_restaurant_cafe_durga.sql</li>
                 <li>supabase/migrations/006_remove_subscription_dependency.sql</li>
+                <li>supabase/migrations/007_rbac_and_staff_management.sql</li>
               </ol>
               {onRetry && (
                 <button

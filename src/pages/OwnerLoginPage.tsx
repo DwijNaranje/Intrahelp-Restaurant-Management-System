@@ -14,6 +14,7 @@ interface OwnerLoginPageProps {
 export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({ onNavigate }) => {
   const {
     profile,
+    authorizedDashboard,
     loading,
     isConfigured,
     schemaNeedsMigration,
@@ -33,11 +34,11 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({ onNavigate }) =>
   const [ownerExists, setOwnerExists] = useState<boolean | null>(null);
 
   useEffect(() => {
-    if (loading || !profile) return;
-    if (profile.role === 'owner') {
+    if (loading || !authorizedDashboard) return;
+    if (authorizedDashboard === '/owner') {
       onNavigate('/owner');
     }
-  }, [loading, profile, onNavigate]);
+  }, [loading, authorizedDashboard, onNavigate]);
 
   useEffect(() => {
     if (!isConfigured) return;
@@ -127,7 +128,7 @@ export const OwnerLoginPage: React.FC<OwnerLoginPageProps> = ({ onNavigate }) =>
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={() => onNavigate(dashboardRouteForRole(profile.role))}
+                  onClick={() => onNavigate(authorizedDashboard ?? dashboardRouteForRole(profile.role))}
                   className="px-3.5 py-2 rounded-lg bg-[#2E1638] text-white font-semibold"
                 >
                   Open My Dashboard

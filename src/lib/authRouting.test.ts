@@ -4,8 +4,13 @@ import path from 'node:path';
 import {
   classifyAuthSignInError,
   dashboardRouteForRole,
+  evaluateDashboardAccess,
   fetchAndValidateIdentity,
   hasActiveCafeDurgaMembership,
+  isAssignedCafeDurgaOwner,
+  isAuthorizedCafeDurgaManager,
+  isAuthorizedSuperAdmin,
+  loginRouteForDashboard,
   loginRouteForRole,
   resolveDashboardRoute,
   sanitizeDiagnosticMessage,
@@ -582,6 +587,196 @@ export async function runCafeDurgaVerificationSuite(): Promise<{
         );
         assert.ok(!sanitized.includes('eyJhbGci'));
         assert.ok(!sanitized.includes('sb_secret_abc123'));
+      },
+    },
+    {
+      name: '17. Centralized route guard enforces strict /admin, /owner, /manager isolation and cross-role redirects',
+      fn: () => {
+        const superAdmin = makeProfile({
+          id: 'aaaa1111-1111-1111-1111-111111111111',
+          role: 'super_admin',
+          account_status: 'active',
+        });
+        const owner = makeProfile({
+          id: 'bbbb2222-2222-2222-2222-222222222222',
+          email: 'owner@cafedurga.in',
+          role: 'owner',
+          account_status: 'active',
+        });
+        const ownerMembership = makeMembership({
+          user_id: owner.id,
+          member_role: 'owner',
+          is_active: true,
+        });
+        const manager = makeProfile({
+          id: 'cccc3333-3333-3333-3333-333333333333',
+          email: 'manager@cafedurga.in',
+          role: 'manager',
+          account_status: 'active',
+        });
+        const managerMembership = makeMembership({
+          user_id: manager.id,
+          member_role: 'manager',
+          is_active: true,
+        });
+
+        // Unauthenticated visitors redirect to matching role login page
+        assert.deepEqual(evaluateDashboardAccess('/admin', null, [], null), {
+          status: 'redirect_login',
+          to: '/admin_login',
+          shouldSignOut: false,
+        });
+        assert.deepEqual(evaluateDashboardAccess('/owner', null, [], null), {
+          status: 'redirect_login',
+          to: '/owner-login',
+          shouldSignOut: false,
+        });
+        assert.deepEqual(evaluateDashboardAccess('/manager', null, [], null), {
+          status: 'redirect_login',
+          to: '/manager_login',
+          shouldSignOut: false,
+        });
+        assert.equal(loginRouteForDashboard('/admin'), '/admin_login');
+        assert.equal(loginRouteForDashboard('/owner'), '/owner-login');
+        assert.equal(loginRouteForDashboard('/manager'), '/manager_login');
+
+        // Super Admin: /admin allowed, /owner and /manager redirect to /admin
+        assert.equal(isAuthorizedSuperAdmin(superAdmin), true);
+        assert.deepEqual(evaluateDashboardAccess('/admin', superAdmin, [], null), {
+          status: 'allow',
+        });
+        assert.deepEqual(evaluateDashboardAccess('/owner', superAdmin, [], null), {
+          status: 'redirect_own_dashboard',
+          to: '/admin',
+        });
+        assert.deepEqual(evaluateDashboardAccess('/manager', superAdmin, [], null), {
+          status: 'redirect_own_dashboard',
+          to: '/admin',
+        });
+
+        // Owner assigned via restaurants.owner_id OR active owner membership: /owner allowed, others redirect to /owner
+        assert.equal(isAssignedCafeDurgaOwner(owner, [], owner.id), true);
+        assert.equal(isAssignedCafeDurgaOwner(owner, [ownerMembership], null), true);
+        assert.equal(isAssignedCafeDurgaOwner(owner, [], 'other-owner-id'), false);
+        assert.deepEqual(evaluateDashboardAccess('/owner', owner, [], owner.id), {
+          status: 'allow',
+        });
+        assert.deepEqual(evaluateDashboardAccess('/owner', owner, [ownerMembership], null), {
+          status: 'allow',
+        });
+        assert.deepEqual(evaluateDashboardAccess('/admin', owner, [], owner.id), {
+          status: 'redirect_own_dashboard',
+          to: '/owner',
+        });
+        assert.deepEqual(evaluateDashboardAccess('/manager', owner, [], owner.id), {
+          status: 'redirect_own_dashboard',
+          to: '/owner',
+        });
+
+        // Unassigned owner is denied and signed out
+        const unassignedOwnerDecision = evaluateDashboardAccess('/owner', owner, [], 'someone-else');
+        assert.equal(unassignedOwnerDecision.status, 'redirect_login');
+        if (unassignedOwnerDecision.status === 'redirect_login') {
+          assert.equal(unassignedOwnerDecision.to, '/owner-login');
+          assert.equal(unassignedOwnerDecision.shouldSignOut, true);
+        }
+
+        // Manager with active Café Durga membership: /manager allowed, /admin and /owner redirect to /manager
+        assert.equal(isAuthorizedCafeDurgaManager(manager, [managerMembership]), true);
+        assert.deepEqual(evaluateDashboardAccess('/manager', manager, [managerMembership], null), {
+          status: 'allow',
+        });
+        assert.deepEqual(evaluateDashboardAccess('/admin', manager, [managerMembership], null), {
+          status: 'redirect_own_dashboard',
+          to: '/manager',
+        });
+        assert.deepEqual(evaluateDashboardAccess('/owner', manager, [managerMembership], null), {
+          status: 'redirect_own_dashboard',
+          to: '/manager',
+        });
+
+        // Revoked / inactive manager is denied and signed out
+        const revokedDecision = evaluateDashboardAccess(
+          '/manager',
+          manager,
+          [{ ...managerMembership, is_active: false }],
+          null
+        );
+        assert.equal(revokedDecision.status, 'redirect_login');
+        if (revokedDecision.status === 'redirect_login') {
+          assert.equal(revokedDecision.to, '/manager_login');
+          assert.equal(revokedDecision.shouldSignOut, true);
+        }
+
+        // Suspended Super Admin is denied
+        const suspendedAdmin = evaluateDashboardAccess(
+          '/admin',
+          { ...superAdmin, account_status: 'suspended' },
+          [],
+          null
+        );
+        assert.equal(suspendedAdmin.status, 'redirect_login');
+        if (suspendedAdmin.status === 'redirect_login') {
+          assert.equal(suspendedAdmin.shouldSignOut, true);
+        }
+
+        // Verify App.tsx wraps /admin, /owner, /manager with ProtectedDashboardRoute
+        const appSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/App.tsx'), 'utf8');
+        assert.ok(appSrc.includes('ProtectedDashboardRoute'));
+        assert.ok(appSrc.includes('targetRoute="/admin"'));
+        assert.ok(appSrc.includes('targetRoute="/owner"'));
+        assert.ok(appSrc.includes('targetRoute="/manager"'));
+
+        // Verify AdminPortal does not link Super Admin to /owner and OwnerDashboard does not allow super_admin
+        const adminPortalSrc = fs.readFileSync(
+          path.join(REPO_ROOT, 'src/pages/AdminPortal.tsx'),
+          'utf8'
+        );
+        const ownerDashSrc = fs.readFileSync(
+          path.join(REPO_ROOT, 'src/pages/OwnerDashboard.tsx'),
+          'utf8'
+        );
+        assert.ok(!adminPortalSrc.includes("onNavigate('/owner')"));
+        assert.ok(!ownerDashSrc.includes("profile?.role === 'super_admin'"));
+      },
+    },
+    {
+      name: '18. Migration 007 enforces strict DB RBAC, fixes order_status_history restaurant_id, and protects staff RPCs',
+      fn: () => {
+        const mig007 = fs.readFileSync(
+          path.join(REPO_ROOT, 'supabase/migrations/007_rbac_and_staff_management.sql'),
+          'utf8'
+        );
+        assert.ok(mig007.includes("AND p.role = 'owner'"), 'is_restaurant_owner must require role = owner');
+        assert.ok(
+          mig007.includes("AND rm.member_role = 'owner'") && mig007.includes('AND rm.is_active = TRUE'),
+          'is_restaurant_owner must recognize active owner membership'
+        );
+        assert.ok(
+          mig007.includes('INSERT INTO public.order_status_history') &&
+            mig007.includes('v_order.restaurant_id'),
+          'update_order_workflow must populate NOT NULL restaurant_id in order_status_history'
+        );
+        assert.ok(
+          mig007.includes('Cannot assign a Super Admin account as the Restaurant Owner'),
+          'admin_assign_restaurant_owner must reject super_admin target'
+        );
+        assert.ok(
+          mig007.includes('CREATE OR REPLACE FUNCTION public.admin_update_account_status'),
+          'migration 007 must define admin_update_account_status RPC'
+        );
+        assert.ok(
+          mig007.includes('CREATE OR REPLACE FUNCTION public.admin_remove_restaurant_owner'),
+          'migration 007 must define admin_remove_restaurant_owner RPC'
+        );
+        assert.ok(
+          mig007.includes('trg_restaurant_members_protect_delete'),
+          'migration 007 must protect restaurant_members against unauthorized owner/self deletion'
+        );
+        assert.ok(
+          mig007.includes('trg_restaurants_protect_owner_id'),
+          'migration 007 must protect restaurants.owner_id from non-super-admin edits'
+        );
       },
     },
   ];

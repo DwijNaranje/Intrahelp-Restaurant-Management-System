@@ -47,7 +47,11 @@ import {
   updateRestaurantSettings,
   updateTable,
 } from '../lib/dataService.ts';
-import { EMAIL_REGEX } from '../lib/authRouting.ts';
+import {
+  dashboardRouteForRole,
+  EMAIL_REGEX,
+  isAssignedCafeDurgaOwner,
+} from '../lib/authRouting.ts';
 import { uploadRestaurantImage } from '../lib/supabase.ts';
 import {
   downloadTableQrCard,
@@ -118,8 +122,16 @@ const PERMISSION_LABELS: Array<{ key: keyof ManagerPermissions; label: string; d
 ];
 
 export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) => {
-  const { profile, memberships, loading: authLoading, isConfigured, schemaNeedsMigration, signOut } =
-    useAuth();
+  const {
+    profile,
+    memberships,
+    cafeDurgaOwnerId,
+    authorizedDashboard,
+    loading: authLoading,
+    isConfigured,
+    schemaNeedsMigration,
+    signOut,
+  } = useAuth();
 
   const [tab, setTab] = useState<OwnerTab>('overview');
   const [activeRestaurant, setActiveRestaurant] = useState<Restaurant | null>(null);
@@ -165,12 +177,15 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
   const [qrPreviews, setQrPreviews] = useState<Record<string, string>>({});
   const [downloadingAllQrs, setDownloadingAllQrs] = useState<boolean>(false);
 
-  // Manager assignment state (links existing Supabase Auth user by email)
+  // Manager assignment & inline edit state (links existing Supabase Auth user by email)
   const [mgrEmail, setMgrEmail] = useState<string>('');
   const [mgrName, setMgrName] = useState<string>('');
   const [mgrPhone, setMgrPhone] = useState<string>('');
   const [mgrPerms, setMgrPerms] = useState<ManagerPermissions>({ ...DEFAULT_MANAGER_PERMISSIONS });
   const [savingMgr, setSavingMgr] = useState<boolean>(false);
+  const [editingMgrId, setEditingMgrId] = useState<string | null>(null);
+  const [editMgrName, setEditMgrName] = useState<string>('');
+  const [editMgrPhone, setEditMgrPhone] = useState<string>('');
 
   // Review filter
   const [reviewFilter, setReviewFilter] = useState<'all' | 'pending' | 'published'>('all');
@@ -182,10 +197,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     }, 4500);
   }, []);
 
-  const isOwnerRole =
-    profile?.role === 'owner' ||
-    profile?.role === 'super_admin' ||
-    memberships.some((m) => m.member_role === 'owner' && m.is_active);
+  const isOwnerRole = isAssignedCafeDurgaOwner(profile, memberships, cafeDurgaOwnerId);
 
   const loadWorkspace = useCallback(async () => {
     if (!isConfigured || !profile) {
@@ -762,6 +774,30 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     }
   };
 
+  const startEditManager = (member: RestaurantMember) => {
+    setEditingMgrId(member.id);
+    setEditMgrName(member.display_name || member.profile?.full_name || '');
+    setEditMgrPhone(member.contact_phone || member.profile?.phone || '');
+  };
+
+  const handleSaveManagerDetails = async (member: RestaurantMember) => {
+    if (editMgrName.trim().length < 2) {
+      showToast('err', 'Manager name must be at least 2 characters.');
+      return;
+    }
+    try {
+      const updated = await updateManagerMember(member.id, {
+        display_name: editMgrName.trim(),
+        contact_phone: editMgrPhone.trim(),
+      });
+      setManagers((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+      setEditingMgrId(null);
+      showToast('ok', `Updated details for ${updated.display_name || 'manager'}.`);
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Unable to update manager details.');
+    }
+  };
+
   const handleRevokeManager = async (memberId: string) => {
     try {
       await revokeManagerMember(memberId);
@@ -830,15 +866,15 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
       <div className="min-h-screen bg-[#FAF9F6] flex flex-col items-center justify-center p-6 text-center space-y-4">
         <h1 className="font-display text-2xl font-bold text-[#2E1638]">Owner Access Only</h1>
         <p className="text-sm text-stone-600 max-w-md">
-          Your account is assigned the <strong>{profile.role}</strong> role. Please open your
-          Manager Dashboard instead.
+          This dashboard is restricted strictly to the assigned {CAFE_DURGA_DISPLAY_NAME} Owner
+          account.
         </p>
         <button
           type="button"
-          onClick={() => onNavigate('/manager')}
-          className="px-5 py-2.5 rounded-xl bg-[#15803D] text-white text-sm font-semibold"
+          onClick={() => onNavigate(authorizedDashboard ?? dashboardRouteForRole(profile.role))}
+          className="px-5 py-2.5 rounded-xl bg-[#2E1638] text-white text-sm font-semibold"
         >
-          Open Manager Dashboard
+          Open My Dashboard
         </button>
       </div>
     );
@@ -902,20 +938,10 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
               <ExternalLink className="w-3.5 h-3.5" />
               Website
             </button>
-            {profile.role === 'super_admin' && (
-              <button
-                type="button"
-                onClick={() => onNavigate('/admin')}
-                className="px-3 py-2 rounded-lg bg-[#FACC15] text-[#2E1638] font-semibold"
-              >
-                Admin
-              </button>
-            )}
             <button
               type="button"
               onClick={() => {
-                const targetLogin = profile.role === 'super_admin' ? '/admin_login' : '/owner-login';
-                void signOut().then(() => onNavigate(targetLogin));
+                void signOut().then(() => onNavigate('/owner-login'));
               }}
               aria-label="Sign out"
               className="p-2 rounded-lg bg-white/10 hover:bg-red-500/30 text-white"
@@ -2186,16 +2212,66 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                             className="bg-white border border-stone-200 rounded-2xl p-5 space-y-4"
                           >
                             <div className="flex flex-wrap items-center justify-between gap-3">
-                              <div>
-                                <h3 className="font-semibold text-stone-900">
-                                  {m.display_name || m.profile?.full_name || 'Manager'}
-                                </h3>
-                                <p className="text-xs text-stone-500">
-                                  <span>{m.profile?.email}</span>
-                                  {m.contact_phone ? ` · ${m.contact_phone}` : ''}
-                                </p>
-                              </div>
+                              {editingMgrId === m.id ? (
+                                <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+                                  <input
+                                    type="text"
+                                    value={editMgrName}
+                                    onChange={(e) => setEditMgrName(e.target.value)}
+                                    placeholder="Manager full name"
+                                    className="px-2.5 py-1.5 rounded-lg border border-stone-300 text-sm"
+                                  />
+                                  <input
+                                    type="tel"
+                                    value={editMgrPhone}
+                                    onChange={(e) => setEditMgrPhone(e.target.value)}
+                                    placeholder="Phone"
+                                    className="px-2.5 py-1.5 rounded-lg border border-stone-300 text-sm tabular-nums"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSaveManagerDetails(m)}
+                                    className="px-3 py-1.5 rounded-lg bg-[#15803D] text-white text-xs font-semibold"
+                                  >
+                                    Save
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingMgrId(null)}
+                                    className="px-2.5 py-1.5 rounded-lg border border-stone-300 text-xs font-medium"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <div>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <h3 className="font-semibold text-stone-900">
+                                      {m.display_name || m.profile?.full_name || 'Manager'}
+                                    </h3>
+                                    {m.profile?.account_status &&
+                                      m.profile.account_status !== 'active' && (
+                                        <span className="px-2 py-0.5 rounded bg-red-50 border border-red-200 text-[11px] font-semibold text-red-700 capitalize">
+                                          Account {m.profile.account_status}
+                                        </span>
+                                      )}
+                                  </div>
+                                  <p className="text-xs text-stone-500">
+                                    <span>{m.profile?.email}</span>
+                                    {m.contact_phone ? ` · ${m.contact_phone}` : ''}
+                                  </p>
+                                </div>
+                              )}
                               <div className="flex flex-wrap items-center gap-2">
+                                {editingMgrId !== m.id && (
+                                  <button
+                                    type="button"
+                                    onClick={() => startEditManager(m)}
+                                    className="px-3 py-1 rounded-lg border border-stone-300 text-stone-700 text-xs font-semibold hover:bg-stone-50"
+                                  >
+                                    Edit Details
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => void handleToggleManagerActive(m)}

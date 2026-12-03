@@ -28,7 +28,7 @@ import {
 import {
   dashboardRouteForRole,
   EMAIL_REGEX,
-  hasActiveCafeDurgaMembership,
+  isAuthorizedCafeDurgaManager,
 } from '../lib/authRouting.ts';
 import {
   CAFE_DURGA_DISPLAY_NAME,
@@ -58,8 +58,16 @@ interface ManagerDashboardProps {
 type ManagerTab = 'orders' | 'menu' | 'reviews' | 'analytics' | 'team';
 
 export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }) => {
-  const { profile, memberships, loading: authLoading, isConfigured, schemaNeedsMigration, signOut } =
-    useAuth();
+  const {
+    profile,
+    memberships,
+    authorizedDashboard,
+    loading: authLoading,
+    isConfigured,
+    schemaNeedsMigration,
+    refreshProfile,
+    signOut,
+  } = useAuth();
 
   const [tab, setTab] = useState<ManagerTab>('orders');
   const [restaurant, setRestaurant] = useState<Restaurant | null>(null);
@@ -97,10 +105,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
     }, 4500);
   }, []);
 
-  const isAuthorizedManager =
-    profile?.role === 'manager' &&
-    profile.account_status === 'active' &&
-    hasActiveCafeDurgaMembership(memberships, 'manager');
+  const isAuthorizedManager = isAuthorizedCafeDurgaManager(profile, memberships);
 
   const activeMembership = useMemo(
     () =>
@@ -155,6 +160,11 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
       setLoadingData(false);
     }
   }, [isConfigured, isAuthorizedManager, permissions.can_manage_managers, showToast]);
+
+  const handleManualRefresh = useCallback(async () => {
+    await refreshProfile();
+    await loadWorkspace();
+  }, [refreshProfile, loadWorkspace]);
 
   useEffect(() => {
     if (!authLoading && isAuthorizedManager) {
@@ -356,7 +366,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
         <div className="flex flex-wrap justify-center gap-2">
           <button
             type="button"
-            onClick={() => onNavigate(dashboardRouteForRole(profile.role))}
+            onClick={() => onNavigate(authorizedDashboard ?? dashboardRouteForRole(profile.role))}
             className="px-5 py-2.5 rounded-xl bg-[#2E1638] text-white text-sm font-semibold"
           >
             Open My Dashboard
@@ -562,7 +572,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
                     </select>
                     <button
                       type="button"
-                      onClick={() => void loadWorkspace()}
+                      onClick={() => void handleManualRefresh()}
                       className="p-2 rounded-lg border border-stone-300 bg-white hover:bg-stone-50"
                       aria-label="Refresh orders"
                     >

@@ -696,21 +696,28 @@ export async function moderateRestaurantReview(
 export async function fetchSuperAdminOverview(): Promise<{
   profiles: Profile[];
   restaurants: Restaurant[];
+  memberships: RestaurantMember[];
   auditLogs: AdminAuditLog[];
 }> {
   const client = requireSupabase();
-  const [profRes, restRes, logRes] = await Promise.all([
+  const [profRes, restRes, memRes, logRes] = await Promise.all([
     client.from('profiles').select('*').order('created_at', { ascending: false }),
     client.from('restaurants').select('*').order('created_at', { ascending: false }),
+    client
+      .from('restaurant_members')
+      .select('*, profile:profiles(id, full_name, email, username, phone, role, account_status)')
+      .order('created_at', { ascending: true }),
     client.from('admin_audit_logs').select('*').order('created_at', { ascending: false }).limit(80),
   ]);
   if (profRes.error) throw normalizeError(profRes.error, 'Failed to load accounts.');
   if (restRes.error) throw normalizeError(restRes.error, 'Failed to load restaurants.');
+  if (memRes.error) throw normalizeError(memRes.error, 'Failed to load staff memberships.');
   if (logRes.error) throw normalizeError(logRes.error, 'Failed to load audit logs.');
 
   return {
     profiles: (profRes.data ?? []) as Profile[],
     restaurants: (restRes.data ?? []) as Restaurant[],
+    memberships: (memRes.data ?? []) as RestaurantMember[],
     auditLogs: (logRes.data ?? []) as AdminAuditLog[],
   };
 }
@@ -722,8 +729,44 @@ export async function adminAssignOwner(
   const client = requireSupabase();
   const { data, error } = await client.rpc('admin_assign_restaurant_owner', {
     p_restaurant_id: restaurantId,
-    p_owner_email: ownerEmail,
+    p_owner_email: ownerEmail.trim().toLowerCase(),
   });
   if (error || !data) throw normalizeError(error, 'Failed to assign restaurant owner.');
   return data as Restaurant;
 }
+
+export async function adminRemoveOwner(restaurantId: string): Promise<Restaurant> {
+  const client = requireSupabase();
+  const { data, error } = await client.rpc('admin_remove_restaurant_owner', {
+    p_restaurant_id: restaurantId,
+  });
+  if (error || !data) throw normalizeError(error, 'Failed to unlink restaurant owner.');
+  return data as Restaurant;
+}
+
+export async function adminUpdateAccountStatus(
+  targetUserId: string,
+  accountStatus: 'active' | 'inactive' | 'suspended'
+): Promise<Profile> {
+  const client = requireSupabase();
+  const { data, error } = await client.rpc('admin_update_account_status', {
+    p_target_user_id: targetUserId,
+    p_account_status: accountStatus,
+  });
+  if (error || !data) throw normalizeError(error, 'Failed to update account status.');
+  return data as Profile;
+}
+
+export async function adminToggleRestaurantActive(
+  restaurantId: string,
+  isActive: boolean
+): Promise<Restaurant> {
+  const client = requireSupabase();
+  const { data, error } = await client.rpc('admin_toggle_restaurant_active', {
+    p_restaurant_id: restaurantId,
+    p_is_active: isActive,
+  });
+  if (error || !data) throw normalizeError(error, 'Failed to update branch status.');
+  return data as Restaurant;
+}
+

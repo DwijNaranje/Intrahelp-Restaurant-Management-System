@@ -13,17 +13,17 @@ interface RegisterOwnerPageProps {
 const OWNER_EXISTS_MESSAGE = 'Café Durga already has an owner account. Please use Owner Login.';
 
 export const RegisterOwnerPage: React.FC<RegisterOwnerPageProps> = ({ onNavigate }) => {
-  const { profile, loading: authLoading, isConfigured, schemaNeedsMigration } = useAuth();
+  const { authorizedDashboard, loading: authLoading, isConfigured, schemaNeedsMigration } = useAuth();
 
   const [checkingOwner, setCheckingOwner] = useState<boolean>(isConfigured);
   const [ownerExists, setOwnerExists] = useState<boolean>(false);
   const [checkError, setCheckError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!authLoading && profile?.role === 'owner') {
+    if (!authLoading && authorizedDashboard === '/owner') {
       onNavigate('/owner');
     }
-  }, [authLoading, profile, onNavigate]);
+  }, [authLoading, authorizedDashboard, onNavigate]);
 
   useEffect(() => {
     if (!isConfigured) {

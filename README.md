@@ -83,6 +83,7 @@ Run these SQL files in exact order inside **Supabase Dashboard → SQL Editor**:
 4. `supabase/migrations/004_cafe_durga_seed.sql` — Seeds **Café Durga – Hinjawadi Branch**, 10 tables, and the printed menu (**18 categories, 162 items**).
 5. `supabase/migrations/005_single_restaurant_cafe_durga.sql` — Additive single-restaurant lock, single-active-owner unique index, and extended `update_order_workflow()` permission checks.
 6. `supabase/migrations/006_remove_subscription_dependency.sql` — Removes subscription gating from `has_active_subscription()`, unblocking public menu loading and ordering whenever `restaurants.is_active = TRUE`, and aligns `owner_assign_manager()` with all 7 granular manager permissions.
+7. `supabase/migrations/007_rbac_and_staff_management.sql` — Hardens strict owner/manager/admin RBAC, restores `order_status_history.restaurant_id` in `update_order_workflow()`, fixes ownership transfer & profile trigger handling, and adds audited Super Admin staff account controls.
 
 ---
 
@@ -123,5 +124,5 @@ Both `vercel.json` and `netlify.toml` include SPA fallbacks rewriting all routes
 
 1. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in Vercel or Netlify project environment variables.
 2. In **Supabase Dashboard → Authentication → URL Configuration**, add your production domain to **Site URL** and **Redirect URLs** (`https://yourdomain.com/**`).
-3. Ensure migrations `001` through `006` have been applied in Supabase SQL Editor.
+3. Ensure migrations `001` through `007` have been applied in Supabase SQL Editor.
 4. Set your permanent domain inside `/owner` → **Tables & QR Codes** before printing table QR tents.
