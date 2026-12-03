@@ -3,8 +3,6 @@ import {
   ArrowLeft,
   CheckCircle2,
   Clock,
-  ExternalLink,
-  MessageCircle,
   RefreshCw,
   Star,
   XCircle,
@@ -15,7 +13,6 @@ import {
   subscribeToOrderTrackingBroadcast,
 } from '../lib/dataService.ts';
 import { isSupabaseConfigured } from '../lib/supabase.ts';
-import { buildWhatsAppOrderMessage, buildWhatsAppUrl } from '../lib/whatsapp.ts';
 import {
   formatDateTimeIN,
   formatINR,
@@ -103,11 +100,6 @@ export const OrderTrackingPage: React.FC<OrderTrackingPageProps> = ({
       window.clearInterval(timer);
     };
   }, [trackingToken, order, loadOrder]);
-
-  const whatsappUrl = useMemo(() => {
-    if (!order) return '';
-    return buildWhatsAppUrl(order.whatsapp_number, buildWhatsAppOrderMessage(order, '₹'));
-  }, [order]);
 
   const activeStepIndex = useMemo(() => {
     if (!order) return -1;
@@ -256,24 +248,6 @@ export const OrderTrackingPage: React.FC<OrderTrackingPageProps> = ({
                 </div>
               )}
 
-              {/* Reopen WhatsApp Action */}
-              {whatsappUrl && order.status === 'pending' && (
-                <div className="pt-2 border-t border-stone-100 flex flex-wrap items-center justify-between gap-3">
-                  <p className="text-xs text-stone-600">
-                    Need to resend your order message to Café Durga&apos;s WhatsApp?
-                  </p>
-                  <a
-                    href={whatsappUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold"
-                  >
-                    <MessageCircle className="w-4 h-4" />
-                    <span>Open WhatsApp Message</span>
-                    <ExternalLink className="w-3.5 h-3.5 opacity-80" />
-                  </a>
-                </div>
-              )}
             </section>
 
             {/* Receipt & Timeline Grid */}
