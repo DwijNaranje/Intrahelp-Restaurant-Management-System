@@ -17,8 +17,7 @@ import {
   fetchMenuItems,
   fetchRestaurantOrders,
   fetchRestaurantReviews,
-  managerUpdateMenuItem,
-  subscribeToRestaurantOrders,
+  managerUpdateMenuItem,\n  managerMarkOrderPaid,\n  subscribeToRestaurantOrders,
   updateOrderWorkflow,
 } from '../lib/dataService.ts';
 import {
@@ -112,8 +111,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
       ...(activeMembership?.permissions ?? {}),
       // Café Durga managers are granted full menu-item editing access by
       // migration 009; keep this UI aligned with the database permissions.
-      can_edit_items: true,
-      can_edit_prices: true,
+      can_edit_items: true,\n      can_edit_prices: true,\n      can_manage_orders: true,\n      can_update_order_status: true,\n      can_complete_orders: true,
     };
   }, [activeMembership]);
 
@@ -205,10 +203,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
       showToast('err', 'Order status updates are disabled for your manager account.');
       return;
     }
-    if (nextStatus === 'completed' && !permissions.can_complete_orders) {
-      showToast('err', 'Completing orders requires Owner permission (can_complete_orders).');
-      return;
-    }
     setUpdatingOrder(true);
     try {
       await updateOrderWorkflow({
@@ -222,6 +216,21 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
       showToast('ok', `Order ${order.order_code} updated to ${ORDER_STATUS_META[nextStatus].label}.`);
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Unable to update status.');
+    } finally {
+      setUpdatingOrder(false);
+    }
+  };
+
+  const handleMarkPaymentPaid = async (order: Order) => {
+    if (order.status !== 'completed' || order.payment_status === 'paid') return;
+    setUpdatingOrder(true);
+    try {
+      await managerMarkOrderPaid(order.id);
+      const fresh = await fetchRestaurantOrders(order.restaurant_id);
+      setOrders(fresh);
+      showToast('ok', `Payment for ${order.order_code} marked Paid.`);
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Unable to update payment status.');
     } finally {
       setUpdatingOrder(false);
     }
@@ -633,7 +642,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
                               const locked =
                                 !permissions.can_manage_orders ||
                                 !permissions.can_update_order_status ||
-                                (st === 'completed' && !permissions.can_complete_orders);
+                                false;
                               return (
                                 <button
                                   key={st}
@@ -686,6 +695,23 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
                           </div>
                         </div>
 
+                        <div className="rounded-xl border border-stone-200 bg-stone-50 p-4 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                              <p className="text-sm font-semibold text-stone-800">Payment Status</p>
+                              <p className="text-xs text-stone-500">Mark this only after receiving payment from the customer.</p>
+                            </div>
+                            <span className={`px-3 py-1 rounded-full text-xs font-semibold border ${selectedOrder.payment_status === 'paid' ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-amber-50 text-amber-800 border-amber-200'}`}>
+                              {selectedOrder.payment_status === 'paid' ? 'Paid' : 'Pending'}
+                            </span>
+                          </div>
+                          {selectedOrder.status === 'completed' && selectedOrder.payment_status !== 'paid' && (
+                            <button type="button" disabled={updatingOrder} onClick={() => void handleMarkPaymentPaid(selectedOrder)} className="px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold disabled:opacity-50">
+                              Mark Payment Completed
+                            </button>
+                          )}
+                        </div>
+
                         {selectedOrder.special_instructions && (
                           <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-950">
                             <strong>Special Instructions:</strong>{' '}
@@ -726,8 +752,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
                       Menu Stock &amp; Permitted Edits
                     </h1>
                     <p className="text-sm text-stone-600">
-                      Toggle dish availability immediately. Name or price edits are enabled only
-                      when granted by the Owner.
+                      Switch dishes on or off for all customers. When switched off, customers cannot see or order that dish.
                     </p>
                   </div>
                   <input
