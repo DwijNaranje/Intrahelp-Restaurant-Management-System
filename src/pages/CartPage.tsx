@@ -3,9 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
-  ExternalLink,
   Lock,
-  MessageCircle,
   Minus,
   Plus,
   QrCode,
@@ -14,12 +12,7 @@ import {
 } from 'lucide-react';
 import { fetchPublicRestaurantMenu, placePublicOrder } from '../lib/dataService.ts';
 import { isSchemaNotInitializedError, isSupabaseConfigured } from '../lib/supabase.ts';
-import {
-  buildWhatsAppOrderMessage,
-  buildWhatsAppUrl,
-  generateIdempotencyKey,
-  isValidIndianPhone,
-} from '../lib/whatsapp.ts';
+import { generateIdempotencyKey, isValidIndianPhone } from '../lib/whatsapp.ts';
 import {
   CAFE_DURGA_SLUG,
   formatDateTimeIN,
@@ -112,18 +105,10 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
 
   const requirePhone = settings?.require_customer_phone ?? true;
   const allowWalkin = settings?.allow_walkin_orders ?? false;
-  const allowWhatsapp = settings?.allow_whatsapp_orders ?? true;
   const tableInactive = Boolean(menuMeta?.table_inactive);
   const restaurantInactive = menuMeta?.status === 'inactive';
 
   const missingTableBlock = !lockedTable && !allowWalkin;
-
-  const whatsappPreview = useMemo(() => {
-    if (!placedOrder) return null;
-    const message = buildWhatsAppOrderMessage(placedOrder, currencySymbol);
-    const url = buildWhatsAppUrl(placedOrder.whatsapp_number, message);
-    return { message, url };
-  }, [placedOrder, currencySymbol]);
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -223,8 +208,8 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
           </div>
         )}
 
-        {/* Order Placed Success & Explicit WhatsApp Handoff */}
-        {placedOrder && whatsappPreview ? (
+        {/* Order placed successfully; order is now available in the staff dashboards */}
+        {placedOrder ? (
           <section className="max-w-2xl mx-auto bg-white border border-stone-200 rounded-2xl p-6 sm:p-8 space-y-6">
             <div className="flex items-start gap-4">
               <div className="w-12 h-12 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
@@ -235,34 +220,13 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
                   Order Saved · {placedOrder.order_code}
                 </p>
                 <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#2E1638]">
-                  Tap below to send your order on WhatsApp
+                  Your order has been sent to the kitchen
                 </h1>
                 <p className="text-sm text-stone-600 leading-relaxed">
-                  Your order has been securely recorded in Café Durga&apos;s kitchen system. Opening
-                  WhatsApp pre-fills your order details—please tap <strong>Send</strong> inside
-                  WhatsApp to notify the counter immediately.
+                  Your order has been recorded successfully and is now visible to the Café Durga team. A staff member will accept or reject it shortly. You can track its status below.
                 </p>
               </div>
             </div>
-
-            {allowWhatsapp && (
-              <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-5 space-y-3">
-                <a
-                  href={whatsappPreview.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full inline-flex items-center justify-center gap-2.5 px-5 py-3.5 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white font-semibold text-base transition-colors"
-                >
-                  <MessageCircle className="w-5 h-5" />
-                  <span>Open WhatsApp &amp; Send Order</span>
-                  <ExternalLink className="w-4 h-4 opacity-80" />
-                </a>
-                <p className="text-xs text-emerald-900/80 text-center">
-                  WhatsApp does not send messages automatically. Please press Send in the WhatsApp
-                  chat that opens.
-                </p>
-              </div>
-            )}
 
             <div className="border-t border-stone-200 pt-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
