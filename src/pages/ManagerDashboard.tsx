@@ -645,9 +645,16 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
                                 'cancelled',
                               ] as OrderStatus[]
                             ).map((st) => {
+                              const progress = ['pending', 'accepted', 'preparing', 'ready', 'completed'];
+                              const currentStep = progress.indexOf(selectedOrder.status);
+                              const targetStep = progress.indexOf(st);
+                              const isBackward = targetStep !== -1 && currentStep !== -1 && targetStep < currentStep;
+                              const isFinalOrder = ['completed', 'rejected', 'cancelled'].includes(selectedOrder.status);
                               const locked =
                                 !permissions.can_manage_orders ||
-                                !permissions.can_update_order_status;
+                                !permissions.can_update_order_status ||
+                                isBackward ||
+                                (isFinalOrder && st !== selectedOrder.status);
                               return (
                                 <button
                                   key={st}
@@ -655,9 +662,13 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
                                   disabled={updatingOrder || selectedOrder.status === st || locked}
                                   onClick={() => void handleStatusUpdate(selectedOrder, st)}
                                   title={
-                                    locked
-                                      ? 'Owner permission required for this order action'
-                                      : undefined
+                                    isBackward
+                                      ? 'Previous order steps cannot be selected'
+                                      : isFinalOrder
+                                        ? 'This order is already in a final status'
+                                        : locked
+                                          ? 'Order status update is not permitted'
+                                          : undefined
                                   }
                                   className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold border ${
                                     selectedOrder.status === st
