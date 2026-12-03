@@ -182,25 +182,34 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
       }
       setRestForm(target);
 
-      const [setRes, catRes, itemRes, tabRes, ordRes, revRes] = await Promise.all([
+      // Load each workspace area independently so an orders/reviews permission issue
+      // cannot prevent the Owner from seeing and managing the menu.
+      const results = await Promise.allSettled([
         fetchRestaurantSettings(target.id),
         fetchMenuCategories(target.id),
         fetchMenuItems(target.id),
         fetchTables(target.id),
         fetchRestaurantOrders(target.id),
-        fetchRestaurantReviews(target.id).catch((err) => {
-          showToast('err', err instanceof Error ? `Reviews unavailable: ${err.message}` : 'Reviews unavailable.');
-          return [] as Review[];
-        }),
-      ]);
+        fetchRestaurantReviews(target.id),
+      ] as const);
 
-      setSettings(setRes);
-      if (setRes) setSettingsForm(setRes);
-      setCategories(catRes);
-      setItems(itemRes);
-      setTables(tabRes);
-      setOrders(ordRes);
-      setReviews(revRes);
+      const [setRes, catRes, itemRes, tabRes, ordRes, revRes] = results;
+      if (setRes.status === 'fulfilled') {
+        setSettings(setRes.value);
+        if (setRes.value) setSettingsForm(setRes.value);
+      } else {
+        showToast('err', setRes.reason instanceof Error ? `Settings unavailable: ${setRes.reason.message}` : 'Settings unavailable.');
+      }
+      if (catRes.status === 'fulfilled') setCategories(catRes.value);
+      else showToast('err', catRes.reason instanceof Error ? `Menu categories unavailable: ${catRes.reason.message}` : 'Menu categories unavailable.');
+      if (itemRes.status === 'fulfilled') setItems(itemRes.value);
+      else showToast('err', itemRes.reason instanceof Error ? `Menu items unavailable: ${itemRes.reason.message}` : 'Menu items unavailable.');
+      if (tabRes.status === 'fulfilled') setTables(tabRes.value);
+      else showToast('err', tabRes.reason instanceof Error ? `Tables unavailable: ${tabRes.reason.message}` : 'Tables unavailable.');
+      if (ordRes.status === 'fulfilled') setOrders(ordRes.value);
+      else showToast('err', ordRes.reason instanceof Error ? `Orders unavailable: ${ordRes.reason.message}` : 'Orders unavailable.');
+      if (revRes.status === 'fulfilled') setReviews(revRes.value);
+      else showToast('err', revRes.reason instanceof Error ? `Reviews unavailable: ${revRes.reason.message}` : 'Reviews unavailable.');
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Failed to load dashboard data.');
     } finally {
