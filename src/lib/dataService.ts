@@ -545,7 +545,7 @@ export async function fetchRestaurantOrders(restaurantId: string): Promise<Order
   });
 }
 
-export async function updateOrderWorkflow(params: {
+export async function managerMarkOrderPaid(orderId: string): Promise<Order> {\n  const client = requireSupabase();\n  const { data, error } = await client.rpc('manager_mark_order_paid', { p_order_id: orderId });\n  if (error || !data) throw normalizeError(error, 'Failed to mark payment as paid.');\n  return data as Order;\n}\n\nexport async function updateOrderWorkflow(params: {
   orderId: string;
   trackingToken?: string;
   newStatus?: OrderStatus;
