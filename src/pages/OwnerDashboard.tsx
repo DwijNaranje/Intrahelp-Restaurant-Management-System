@@ -336,25 +336,6 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
   }, [reviews, reviewFilter]);
 
   // Handlers
-  const handleOrderStatusChange = async (order: Order, nextStatus: OrderStatus) => {
-    setUpdatingOrder(true);
-    try {
-      await updateOrderWorkflow({
-        orderId: order.id,
-        trackingToken: order.tracking_token,
-        newStatus: nextStatus,
-        internalNotes: orderNoteDraft,
-      });
-      const fresh = await fetchRestaurantOrders(order.restaurant_id);
-      setOrders(fresh);
-      showToast('ok', `Order ${order.order_code} marked ${ORDER_STATUS_META[nextStatus].label}.`);
-    } catch (err) {
-      showToast('err', err instanceof Error ? err.message : 'Unable to update order.');
-    } finally {
-      setUpdatingOrder(false);
-    }
-  };
-
   const handleSaveOrderNotes = async (order: Order) => {
     setUpdatingOrder(true);
     try {
@@ -1111,39 +1092,16 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                           </span>
                         </div>
 
-                        {/* Status Controls */}
-                        <div className="space-y-2">
-                          <p className="text-xs font-semibold uppercase tracking-wider text-stone-500">
-                            Update Order Status
-                          </p>
-                          <div className="flex flex-wrap gap-2">
-                            {(
-                              [
-                                'accepted',
-                                'preparing',
-                                'ready',
-                                'completed',
-                                'rejected',
-                                'cancelled',
-                              ] as OrderStatus[]
-                            ).map((st) => (
-                              <button
-                                key={st}
-                                type="button"
-                                disabled={updatingOrder || selectedOrder.status === st}
-                                onClick={() => void handleOrderStatusChange(selectedOrder, st)}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
-                                  selectedOrder.status === st
-                                    ? 'bg-[#2E1638] text-white border-[#2E1638]'
-                                    : st === 'rejected' || st === 'cancelled'
-                                      ? 'bg-white border-red-200 text-red-700 hover:bg-red-50'
-                                      : 'bg-white border-stone-300 text-stone-800 hover:bg-stone-50'
-                                }`}
-                              >
-                                {ORDER_STATUS_META[st].label}
-                              </button>
-                            ))}
-                          </div>
+                        <div className="rounded-xl border border-stone-200 bg-stone-50 p-4">
+                          <p className="text-xs font-semibold uppercase tracking-wider text-stone-500">Live Order Status</p>
+                          <p className="mt-1 text-sm text-stone-700">Order status is managed by the Manager. This dashboard is read-only for order progress.</p>
+                        </div>
+
+                        <div className="flex items-center justify-between rounded-lg border border-stone-200 bg-stone-50 px-4 py-3">
+                          <span className="text-sm font-semibold text-stone-700">Customer Payment</span>
+                          <span className={`px-3 py-1 rounded-full text-xs font-semibold border ${selectedOrder.payment_status === 'paid' ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-amber-50 text-amber-800 border-amber-200'}`}>
+                            {selectedOrder.payment_status === 'paid' ? 'Paid' : 'Pending'}
+                          </span>
                         </div>
 
                         {/* Items */}
