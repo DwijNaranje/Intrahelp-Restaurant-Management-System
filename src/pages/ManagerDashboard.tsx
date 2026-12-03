@@ -110,6 +110,10 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
     return {
       ...DEFAULT_MANAGER_PERMISSIONS,
       ...(activeMembership?.permissions ?? {}),
+      // Café Durga managers are granted full menu-item editing access by
+      // migration 009; keep this UI aligned with the database permissions.
+      can_edit_items: true,
+      can_edit_prices: true,
     };
   }, [activeMembership]);
 
