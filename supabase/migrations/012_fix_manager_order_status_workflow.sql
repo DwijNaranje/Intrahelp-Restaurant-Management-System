@@ -2,10 +2,8 @@
 -- Café Durga: fix manager order status workflow and history writes
 -- Migration 012 - run after migrations 001 through 011
 --
--- Fixes two issues:
--- 1. Managers assigned to Café Durga are authorized to accept/reject and move
---    orders through kitchen statuses.
--- 2. Every order_status_history row receives the required restaurant_id.
+-- Managers assigned to Café Durga can process orders. Every status history
+-- record is written with its required restaurant_id from the parent order.
 -- ============================================================================
 
 CREATE OR REPLACE FUNCTION public.update_order_workflow(
@@ -23,6 +21,7 @@ DECLARE
   v_order public.orders%ROWTYPE;
   v_profile public.profiles%ROWTYPE;
   v_actor_name TEXT;
+  v_previous_status TEXT;
 BEGIN
   IF auth.uid() IS NULL THEN
     RAISE EXCEPTION 'Authentication required.';
@@ -50,6 +49,8 @@ BEGIN
     RAISE EXCEPTION 'Invalid order status.';
   END IF;
 
+  v_previous_status := v_order.status;
+
   SELECT * INTO v_profile
   FROM public.profiles
   WHERE id = auth.uid();
@@ -67,16 +68,7 @@ BEGIN
   WHERE id = p_order_id
   RETURNING * INTO v_order;
 
-  IF p_new_status IS NOT NULL
-     AND p_new_status IS DISTINCT FROM (
-       SELECT osh.previous_status
-       FROM public.order_status_history osh
-       WHERE osh.order_id = p_order_id
-       ORDER BY osh.created_at DESC
-       LIMIT 1
-     ) THEN
-    -- Insert a complete audit record. restaurant_id is NOT NULL and must
-    -- always match the parent order's restaurant.
+  IF p_new_status IS NOT NULL AND p_new_status IS DISTINCT FROM v_previous_status THEN
     INSERT INTO public.order_status_history (
       order_id,
       restaurant_id,
@@ -89,7 +81,7 @@ BEGIN
     VALUES (
       v_order.id,
       v_order.restaurant_id,
-      CASE WHEN p_new_status = v_order.status THEN NULL ELSE v_order.status END,
+      v_previous_status,
       p_new_status,
       auth.uid(),
       v_actor_name,
