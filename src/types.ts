@@ -189,6 +189,7 @@ export interface Order {
   extras_amount: number;
   total_amount: number;
   status: OrderStatus;
+  payment_status: 'pending' | 'paid';
   created_at: string;
   updated_at: string;
   order_items?: OrderItem[];
