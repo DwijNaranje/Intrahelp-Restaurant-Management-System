@@ -647,8 +647,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({ onNavigate }
                             ).map((st) => {
                               const locked =
                                 !permissions.can_manage_orders ||
-                                !permissions.can_update_order_status ||
-                                false;
+                                !permissions.can_update_order_status;
                               return (
                                 <button
                                   key={st}
