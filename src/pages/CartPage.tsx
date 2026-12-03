@@ -645,9 +645,8 @@ export const CartPage: React.FC<CartPageProps> = ({ onNavigate }) => {
                     }
                     className="w-full inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-xl bg-[#15803D] hover:bg-[#166534] disabled:bg-stone-300 disabled:cursor-not-allowed text-white font-semibold text-sm transition-colors"
                   >
-                    <MessageCircle className="w-4 h-4" />
                     <span>
-                      {submitting ? 'Saving Your Order…' : 'Place Order & Continue to WhatsApp'}
+                      {submitting ? 'Submitting Order…' : 'Place Order'}
                     </span>
                   </button>
 
